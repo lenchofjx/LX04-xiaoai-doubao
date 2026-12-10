@@ -1,0 +1,235 @@
+package local.lx04.doubao.screen;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.ScrollView;
+
+/** A pinned previous-turn summary above one prominent current-turn card. */
+public final class ConversationActivity extends Activity {
+    TextView status,user,assistant,footer,primary,previousLabel,previousUser,previousAssistant;
+    /** 浮动提示条：所有「一次性告知」都走它，1.8 秒自动淡出。 */
+    TextView hint;
+    LinearLayout previousBox,currentBox;
+    ScrollView scroll;
+    String renderedTurn="";
+    /** 已经在回桌面的路上：翻译成「别再响应第二次切换广播」，否则会重复 finish / 重复跳桌面。 */
+    boolean leaving;
+    private final android.os.Handler handler=new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable hideHint=new Runnable(){public void run() {
+        hint.animate().alpha(0f).translationY(dp(6)).setDuration(200).withEndAction(new Runnable(){
+            public void run() {hint.setVisibility(View.GONE);}
+        }).start();
+    }};
+    private int dp(int n) {return Math.round(n*getResources().getDisplayMetrics().density);}
+    private void command(String value) {
+        try {Class.forName("SessionControl").getMethod("request",String.class).invoke(null,value);}
+        catch(Exception ignored){}
+    }
+    /** 豆包是否已让出麦克风（= 当前在小爱模式）。语音键切走后本进程仍活着，静态标志最可靠。 */
+    private boolean micPaused() {
+        try {return Class.forName("SessionControl").getField("paused").getBoolean(null);}
+        catch(Throwable ignored){return false;}
+    }
+    /** 统一的提示交互：底部浮起一层胶囊，自动消失，不改状态行文字。 */
+    void showHint(String message) {
+        if(message==null||message.isEmpty()||hint==null)return;
+        hint.setText(message);
+        hint.animate().cancel();
+        handler.removeCallbacks(hideHint);
+        hint.setVisibility(View.VISIBLE);
+        hint.setAlpha(0f);
+        hint.setTranslationY(dp(8));
+        hint.animate().alpha(1f).translationY(0f).setDuration(160).start();
+        handler.postDelayed(hideHint,1800);
+        System.out.println("HINT "+message);
+    }
+    /** 「回到小爱」：回系统桌面 + 让守护进程让出麦克风。
+     *  切换请求先落盘：HOME 时偶尔会被 micolauncher 顺手 force-stop（见 goHome 注释），
+     *  进程没了也要保证模式真的切过去，否则界面在桌面、豆包还以为自己握着麦克风。 */
+    void switchToXiaoai() {
+        if(leaving)return;
+        leaving=true;
+        showHint("正在切回小爱…");
+        requestSwitch("xiaoai");
+        command("end");
+        handler.postDelayed(new Runnable(){public void run() {goHome();}},80);
+        handler.postDelayed(new Runnable(){public void run() {if(!isFinishing())finish();}},900);
+    }
+    /** 只回桌面，不动模式（语音切换词走这条：守护进程稍后才收麦克风）。 */
+    void leaveToHome(String message,int delayMs) {
+        if(message!=null&&!message.isEmpty())showHint(message);
+        handler.postDelayed(new Runnable(){public void run() {goHome();}},Math.max(0,delayMs));
+    }
+    /** 「返回」：回儿童桌面。只做界面跳转——不改模式、不收麦克风、不 finish。
+     *  本页留在后台，进程与唤醒模型继续活着；再点磁贴是 resume 不是冷启动，
+     *  而且在儿童桌面上直接喊「豆包」也能唤醒（模式没变）。
+     *  注意这里不动 `leaving` 也不清 `StateReceiver.visible`：
+     *  页面只是退到后台，语音喊「回到小爱」时仍要能走 leaveToHome 的收尾。 */
+    void backToKids() {
+        if(!HomeReturn.goKids(this))showHint("没找到儿童桌面");
+    }
+    /** 把系统桌面拉到前台。
+     *  为什么不能只 finish()：实测会退回任务栈下一层（小爱锁屏 / 技能页），不是桌面。
+     *  【已知代价】micolauncher 回到前台时会把「上一个前台包」force-stop
+     *  （logcat: quit package ... from pid 1037）。实测这一步是竞态的：有时杀（进程 1 秒内
+     *  被 ActivityManager 重启、唤醒模型重载 ~5s），有时不杀。杀不掉是因为它按
+     *  “最后持有音频的包”记账，豆包重启后不再被记账。为了桌面正确，这个代价接受；
+     *  万一被杀，守护进程看门狗会用 PAUSE 预热拉起，切回豆包只多几秒。 */
+    private void goHome() {
+        try {
+            if(isFinishing())return;
+            if(StateReceiver.visible==ConversationActivity.this)StateReceiver.visible=null;
+            HomeReturn.go(ConversationActivity.this);
+        } catch(Throwable ignored) {}
+    }
+    /** 软件切换：写「目标模式」请求文件，由 root 守护进程消费（与物理按键、语音词共用同一套互斥逻辑）。
+     *  两条路径都写：外部私有目录无需任何权限，内部私有目录绝对可写，任一成功即可。 */
+    private void requestSwitch(String target) {
+        try {
+            java.io.File[] dirs={getExternalFilesDir(null),getFilesDir()};
+            for(java.io.File dir:dirs) {
+                if(dir==null)continue;
+                dir.mkdirs();
+                java.io.File f=new java.io.File(dir,"doubao_switch.req");
+                try(java.io.FileOutputStream out=new java.io.FileOutputStream(f)) {
+                    out.write((target+"\n").getBytes("UTF-8"));
+                }catch(Exception ignored){}
+                // 请求文件属主是 u0_a49:sdcard_rw；sdcardfs 忽略 chmod/chown，
+                // 真正的读权限来自 rc 里给守护进程补的 sdcard_rw 组（需重启生效）。
+                // 这里的 chmod 只是尽力而为（部分 FUSE 实现会生效），留着无害。
+                try {f.setReadable(true,false);f.setWritable(true,false);}catch(Throwable ignored){}
+            }
+        }catch(Throwable ignored){}
+    }
+    private TextView text(String value,int size,String color) {
+        TextView view=new TextView(this);view.setText(value);view.setTextSize(size);view.setTextColor(Color.parseColor(color));
+        view.setIncludeFontPadding(false);return view;
+    }
+    private GradientDrawable card(String color) {
+        GradientDrawable shape=new GradientDrawable();shape.setColor(Color.parseColor(color));shape.setCornerRadius(dp(10));return shape;
+    }
+    private TextView button(String label,String action) {
+        TextView view=text(label,12,"#D5E1F3");view.setGravity(Gravity.CENTER);
+        view.setPadding(dp(12),dp(9),dp(12),dp(9));view.setBackground(card("#1B293D"));view.setOnClickListener(v->command(action));return view;
+    }
+    private void line(LinearLayout parent,TextView view,int top) {
+        LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);params.topMargin=dp(top);parent.addView(view,params);
+    }
+    private void setText(TextView view,String value) {if(!view.getText().toString().equals(value))view.setText(value);}
+    @Override public void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.parseColor("#0C1421"));root.setPadding(dp(16),dp(10),dp(16),dp(8));
+        LinearLayout header=new LinearLayout(this);header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title=text("豆包",22,"#F2F5FB");title.setTypeface(null,Typeface.BOLD);header.addView(title);
+        status=text("",12,"#83DDC7");LinearLayout.LayoutParams label=new LinearLayout.LayoutParams(0,-2,1);label.leftMargin=dp(12);header.addView(status,label);
+        TextView home=button("回到小爱","");home.setTextColor(Color.parseColor("#B9C8DC"));
+        // 真切换：先让守护进程关小爱唤醒 / 让出麦克风，再回系统主界面。
+        // 不直接启动 micolauncher（它会 force-stop 豆包），由 HomeReturn 挑安全的桌面。
+        home.setOnClickListener(v->switchToXiaoai());
+        header.addView(home);
+        // 「返回」：只回儿童桌面，不切模式（豆包仍握着麦克风，儿童桌面上照样能喊「豆包」）。
+        TextView back=button("返回","");back.setTextColor(Color.parseColor("#B9C8DC"));
+        back.setOnClickListener(v->backToKids());
+        LinearLayout.LayoutParams backParams=new LinearLayout.LayoutParams(-2,-2);backParams.leftMargin=dp(7);
+        header.addView(back,backParams);
+        root.addView(header,new LinearLayout.LayoutParams(-1,dp(36)));
+
+        previousBox=new LinearLayout(this);previousBox.setOrientation(LinearLayout.VERTICAL);
+        previousBox.setPadding(dp(10),dp(7),dp(10),dp(7));previousBox.setBackground(card("#162131"));
+        previousLabel=text("",10,"#8797AC");previousBox.addView(previousLabel);
+        previousUser=text("",12,"#A9B8CD");previousUser.setSingleLine(true);previousUser.setEllipsize(TextUtils.TruncateAt.END);line(previousBox,previousUser,4);
+        previousAssistant=text("",12,"#A9B8CD");previousAssistant.setSingleLine(true);previousAssistant.setEllipsize(TextUtils.TruncateAt.START);line(previousBox,previousAssistant,3);
+        LinearLayout.LayoutParams previousParams=new LinearLayout.LayoutParams(-1,-2);previousParams.topMargin=dp(7);root.addView(previousBox,previousParams);
+
+        scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(true);
+        currentBox=new LinearLayout(this);currentBox.setOrientation(LinearLayout.VERTICAL);
+        currentBox.setPadding(dp(12),dp(10),dp(12),dp(12));currentBox.setBackground(card("#142C31"));
+        TextView heading=text("当前对话",12,"#83DDC7");heading.setTypeface(null,Typeface.BOLD);currentBox.addView(heading);
+        TextView userLabel=text("你说",10,"#96ADB8");line(currentBox,userLabel,9);
+        user=text("",16,"#D5E1F3");user.setTextIsSelectable(true);user.setLineSpacing(dp(3),1);line(currentBox,user,4);
+        TextView answerLabel=text("豆包",10,"#96ADB8");line(currentBox,answerLabel,11);
+        assistant=text("",18,"#F2F5FB");assistant.setTextIsSelectable(true);assistant.setLineSpacing(dp(4),1);line(currentBox,assistant,4);
+        scroll.addView(currentBox);LinearLayout.LayoutParams scrollParams=new LinearLayout.LayoutParams(-1,0,1);scrollParams.topMargin=dp(8);scrollParams.bottomMargin=dp(7);root.addView(scroll,scrollParams);
+
+        LinearLayout controls=new LinearLayout(this);controls.setGravity(Gravity.CENTER_VERTICAL);
+        footer=text("",10,"#7F91AA");controls.addView(footer,new LinearLayout.LayoutParams(0,-2,1));
+        primary=button("打断","interrupt");primary.setOnClickListener(v->command(StateReceiver.state.equals("standby")||StateReceiver.state.equals("error")?"wake":"interrupt"));controls.addView(primary);
+        LinearLayout.LayoutParams endParams=new LinearLayout.LayoutParams(-2,-2);endParams.leftMargin=dp(7);controls.addView(button("结束对话","end"),endParams);
+        // 「切到豆包」保留备用：正常情况下从小爱模式点磁贴进本页时 onResume 已经自动要回麦克风，
+        // 但万一自动那一步没成功（服务刚重启 / 请求被吞），手动点一次能救回来。
+        TextView toDoubao=button("切到豆包","");
+        LinearLayout.LayoutParams doubaoParams=new LinearLayout.LayoutParams(-2,-2);doubaoParams.leftMargin=dp(7);
+        toDoubao.setOnClickListener(v->{requestSwitch("doubao");showHint("正在切换到豆包…");});
+        controls.addView(toDoubao,doubaoParams);
+        root.addView(controls);
+
+        // 提示条浮在按钮行上方：切到豆包 / 切回小爱 / 切换超时都用它，位置固定、自动消失。
+        FrameLayout frame=new FrameLayout(this);frame.addView(root,new FrameLayout.LayoutParams(-1,-1));
+        hint=text("",13,"#F2F5FB");hint.setGravity(Gravity.CENTER);
+        hint.setPadding(dp(16),dp(9),dp(16),dp(9));hint.setBackground(card("#2C3E5C"));
+        hint.setMaxWidth(dp(360));hint.setVisibility(View.GONE);hint.setAlpha(0f);
+        FrameLayout.LayoutParams hintParams=new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
+        hintParams.bottomMargin=dp(56);
+        frame.addView(hint,hintParams);
+        setContentView(frame);StateReceiver.visible=this;render();
+    }
+    @Override protected void onResume() {
+        super.onResume();
+        StateReceiver.visible=this;
+        leaving=false;   // 回桌面后本页留在后台，下次重新进前台要能再次响应切换
+        render();
+        // 从小爱模式点「豆包对话」磁贴进来时，服务还停在 PAUSE（麦克风让给小爱）。
+        // 这一页就是豆包意图本身，直接要回麦克风，用户不用再去按音量双键。
+        System.out.println("RESUME paused="+micPaused()+" leaving="+leaving);
+        if(!leaving&&micPaused()) {requestSwitch("doubao");showHint("正在切换回豆包…");}
+    }
+    void render() {
+        String state=StateReceiver.state,label="待机 · 本地唤醒";
+        if(state.equals("connecting"))label="已唤醒 · 正在连接";
+        else if(state.equals("listening"))label="正在听你说";
+        else if(state.equals("thinking"))label="正在思考";
+        else if(state.equals("speaking"))label="正在回答";
+        else if(state.equals("interrupting"))label="正在打断 · 准备下一轮";
+        else if(state.equals("switching"))label="已切回小爱 · 正在返回桌面";
+        else if(state.equals("stopped"))label="服务已停止";
+        else if(state.equals("error"))label="连接异常 · 请重新唤醒";
+        setText(status,"●  "+label);
+        setText(primary,state.equals("standby")||state.equals("error")?"开始对话":"打断");
+        previousBox.setVisibility(StateReceiver.previousUser.isEmpty()?View.GONE:View.VISIBLE);
+        boolean interrupted=StateReceiver.previousStatus.equals("interrupted");
+        setText(previousLabel,interrupted?"上一轮 · 已打断 · 已收到的回复片段":"上一轮 · 简要记录");
+        previousLabel.setTextColor(Color.parseColor(interrupted?"#D7B47B":"#8797AC"));
+        setText(previousUser,"问："+StateReceiver.previousUser);
+        setText(previousAssistant,StateReceiver.previousAssistant.isEmpty()?"答：尚未收到回复":"答："+StateReceiver.previousAssistant);
+        boolean changed=!renderedTurn.equals(StateReceiver.currentId);
+        boolean atBottom=currentBox.getHeight()-scroll.getHeight()-scroll.getScrollY()<dp(25);
+        String emptyUser=(state.equals("standby")||state.equals("connecting"))?"说声「豆包」，开始聊天":"请说新的问题";
+        setText(user,StateReceiver.user.isEmpty()?emptyUser:StateReceiver.user);
+        setText(assistant,StateReceiver.assistant.isEmpty()?(state.equals("thinking")?"正在组织回答…":"等待这一轮的回复"):StateReceiver.assistant);
+        setText(footer,state.equals("stopped")?"服务已停止":"只保留上一轮与当前 · 长回答可滑动");
+        renderedTurn=StateReceiver.currentId;
+        if(changed)scroll.post(()->scroll.scrollTo(0,0));
+        else if(atBottom)scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));
+    }
+    @Override protected void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
+        // 别把「回桌面」的延迟收尾一起取消掉了：leaveToHome 的 postDelayed 也在这个 handler 上，
+        // 但 onDestroy 只会在真的销毁时发生（此时收尾已经跑完或不再需要）。
+        if(StateReceiver.visible==this)StateReceiver.visible=null;
+        super.onDestroy();
+    }
+}

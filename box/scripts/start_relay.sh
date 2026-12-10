@@ -1,0 +1,37 @@
+#!/system/bin/sh
+# 豆包中转常驻看门狗（192.168.1.120 盒子 / Termux）
+#   - relay 进程一退出就重拉（崩溃、监听 socket 失效主动退出都算）
+#   - 日志轮转：超过 8MB 原地截断只保留末尾 100 行，另有后台每 20 秒巡检。
+#     2026-12-09 事故：asyncio accept 异常无限重试，16 小时把 relay_launch.log
+#     刷到 1GB、/data 只剩 48MB、18878 掉监听，音箱报 SESSION_FAILED。
+#   - data/stop 会让 relay 优雅退出，但 guard 仍会重拉；要彻底停请 kill 本脚本。
+export PREFIX=/data/data/com.termux/files/usr
+export HOME=/data/data/com.termux/files/home
+export PATH="$PREFIX/bin:$PATH"
+export LD_LIBRARY_PATH="$PREFIX/lib"
+cd "$HOME/relay" || exit 1
+mkdir -p data
+LOG=relay_launch.log
+
+rotate_log() {
+    size=$(wc -c < "$LOG" 2>/dev/null || echo 0)
+    if [ "$size" -gt 8388608 ]; then
+        tail -100 "$LOG" > "$LOG.tail" 2>/dev/null
+        cat "$LOG.tail" > "$LOG"
+        rm -f "$LOG.tail"
+        echo "[guard] $(date) log rotated (was ${size}B)" >> "$LOG"
+    fi
+}
+
+# 后台监控：即便 relay 卡在异常循环里不退出，也不会再把磁盘写满
+( while true; do sleep 20; rotate_log; done ) &
+MON=$!
+trap 'kill $MON 2>/dev/null' 0
+
+while true; do
+    rotate_log
+    echo "[guard] $(date) starting relay" >> "$LOG"
+    python -u box_relay.py >> "$LOG" 2>&1
+    echo "[guard] $(date) relay exited rc=$?, restart in 3s" >> "$LOG"
+    sleep 3
+done

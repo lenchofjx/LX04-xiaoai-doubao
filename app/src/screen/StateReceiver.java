@@ -1,0 +1,75 @@
+package local.lx04.doubao.screen;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import org.json.JSONObject;
+
+/** Explicit privileged updates; conversation text stays in process memory. */
+public final class StateReceiver extends BroadcastReceiver {
+    static String state="standby",user="",assistant="";
+    static String previousUser="",previousAssistant="",previousStatus="",session="",currentId="";
+    static ConversationActivity visible;
+    @Override public void onReceive(Context context,Intent intent) {
+        String raw=intent.getStringExtra("payload");
+        if(raw==null || raw.length()>24000)return;
+        try {
+            JSONObject data=new JSONObject(raw);
+            if(data.optBoolean("reset_history",false)) {
+                previousUser="";previousAssistant="";previousStatus="";user="";assistant="";session="";currentId="";
+            }
+            if(data.optBoolean("reset_current",false)) {
+                if(!user.isEmpty()) {
+                    previousUser=limit(user,100,false);previousAssistant=limit(assistant,180,true);previousStatus="complete";
+                }
+                user="";assistant="";currentId="";
+            }
+            if(data.has("state"))state=data.getString("state");
+            // 【切换收尾统一走这里】语音词 / APP 按钮 / 音量双键（物理键）最终都由守护进程
+            // 对 APK 发 PAUSE，VoiceService 再广播 mode=xiaoai。三个入口因此共用同一段收尾：
+            // 浮一条提示 → 把「系统主界面」拉到前台 → 关掉本页。
+            // 旧实现只 finish()，实测落在上一级的小爱锁屏/技能页，不是用户要的桌面。
+            String mode=data.optString("mode","");
+            if(!mode.isEmpty())System.out.println("MODE_EVENT "+mode+" visible="+(visible!=null));
+            if("xiaoai".equals(mode)) {
+                // 语音 / 按钮两条路径都「先回桌面、后让麦」，走到这里时页面已经在后台
+                // （visible=null），不会重复跳。只有物理音量键切换是例外：没有前置提示，
+                // 页面还开着，这里补一次回桌面（这一步豆包可能被小爱桌面杀掉，属已知代价）。
+                ConversationActivity act=visible;
+                if(act!=null)act.leaveToHome("已切回小爱 · 正在返回桌面",300);
+            } else if("doubao".equals(mode)) {
+                ConversationActivity act=visible;
+                if(act!=null)act.showHint("已切换到豆包 · 说「豆包」开始对话");
+            }
+            if("switching".equals(state)) {
+                // 语音「回到小爱」：立刻回桌面，让守护进程的 PAUSE 落在桌面已经在前面之后
+                // （顺序反过来 micolauncher 会 force-stop 豆包，实测必现）。
+                // 这里不再浮提示：页面消失 + 桌面出现本身就是反馈，多一条反而看不到。
+                ConversationActivity act=visible;
+                if(act!=null)act.leaveToHome(null,120);
+            }
+            if(data.has("user"))user=data.getString("user").substring(0,Math.min(1200,data.getString("user").length()));
+            if(data.has("assistant"))assistant=data.getString("assistant").substring(0,Math.min(4000,data.getString("assistant").length()));
+            if(data.has("session"))session=data.getString("session");
+            JSONObject current=data.optJSONObject("current");
+            if(current!=null) {
+                currentId=session+":"+current.optString("id");
+                user=limit(current.optString("user"),1200,false);
+                assistant=limit(current.optString("assistant"),4000,false);
+            }
+            JSONObject previous=data.optJSONObject("previous");
+            if(previous!=null) {
+                previousUser=limit(previous.optString("user"),100,false);
+                previousAssistant=limit(previous.optString("assistant"),180,true);
+                previousStatus=previous.optString("status");
+            }
+            if(visible!=null)visible.render();
+            if(data.optBoolean("show",false))context.startActivity(new Intent(context,ConversationActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        } catch(Exception ignored) { }
+    }
+    private static String limit(String value,int max,boolean tail) {
+        if(value.length()<=max)return value;
+        return tail?"…"+value.substring(value.length()-max):value.substring(0,max)+"…";
+    }
+}

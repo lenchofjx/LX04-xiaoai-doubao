@@ -1,0 +1,247 @@
+# LX04 Doubao Bridge · 小爱触屏音箱接入豆包
+
+把小米小爱触屏音箱（**LX04**）改造成**豆包语音终端**：说「豆包」它就醒，屏幕上同时显示你说的话和豆包的回答；
+还能在**小爱**和**豆包**两种模式之间随时切换（音量双键 / 屏幕按钮 / 语音「回到小爱」三种入口并存）。
+
+不改固件、不刷机、不解锁 bootloader。音箱保持原厂系统，只是多装了一个普通 Android APP，
+再配一台常开的机器（NAS / 树莓派 / 安卓盒子 / Termux）跑中转服务。
+
+> 非官方个人项目，已在一台真实 LX04（系统 2.42.118 Release）上长期运行。
+> 适合愿意使用 ADB、Root 与 Docker 的动手玩家。其他型号尚未验证。
+
+---
+
+## 它长什么样
+
+| 待机 | 对话中 | 播报被打断 |
+|---|---|---|
+| ![待机](docs/images/screen-standby.png) | ![对话](docs/images/screen-dialogue.png) | ![打断](docs/images/screen-interrupted.png) |
+
+*以上是真实音箱界面的截图，文字为测试内容。*
+
+---
+
+## 能做什么
+
+| 能力 | 说明 |
+|---|---|
+| 本地唤醒 | 说「豆包」进入对话，唤醒判定在音箱本地完成，不依赖网络 |
+| 双模式共存 | 小爱原生唤醒与豆包唤醒互斥切换，不会同时响应 |
+| 三种切换入口 | 音量 +/- 同时按（反转）／屏幕按钮（指定目标）／语音「回到小爱」 |
+| 连续语音 | 一次唤醒后连续问答，回答完自动恢复聆听 |
+| 双轮字幕 | 上方保留上一轮简记，下方突出当前问答 |
+| 触屏控制 | 开始对话、打断播报、结束对话、回到小爱、返回儿童桌面 |
+| 自动待机 | 说结束词或安静约 45 秒，自动关闭当前云端会话 |
+| 常驻与自启 | 音箱前台服务开机自启，中转服务带看门狗常驻 |
+| 词表可调 | 唤醒词、切换词都是纯文本配置，改一行即生效，不用重编译 |
+
+**硬约束（全部满足才算做完）**
+
+1. 切回豆包必须**即时**（不接受 5–10 秒等待）。
+2. 两种模式**不能双活**（不能「喊小爱同学，豆包和小爱都回答」）。
+3. 从**小爱桌面**也能唤醒豆包。
+
+---
+
+## 它怎么工作
+
+```mermaid
+flowchart LR
+    subgraph 音箱 LX04
+      A[原厂小爱<br/>mivpm 常驻供 DSP 电] <-->|麦克风抢占| B[豆包 APP<br/>sherpa-onnx 本地唤醒]
+      B --> C[屏幕字幕]
+    end
+    B <-->|局域网 + 设备令牌<br/>PCM 16k| D[中转服务<br/>NAS / 盒子 / Termux]
+    D <-->|加密 WebSocket| E[豆包实时语音]
+```
+
+三个关键设计：
+
+- **mivpm 永远不停。** 它是原厂小爱唤醒进程，也是音频 DSP 采集通道的供电开关。
+  一旦 stop，通道下电，下次开麦要重新上电、爬坡 10–15 秒——这正是很多方案里「切回来要等 5–10 秒」的根因，
+  是硬件行为，APK 侧绕不过去。保持它常驻后实测：豆包让出麦克风时采集通道仍是满速，重开零爬坡。
+- **唤醒判定全在本地。** sherpa-onnx KWS（Zipformer 3.3M）跑在音箱上，命中后才有网络流量。
+  唤醒词表是纯文本（`box/model/wake.txt`），改词不用重编译 APK。
+- **一个流式引擎 + 命中后判别。** 主引擎常驻流式解码；命中后再用**只挂切换词**的判别器回看最近 2.5 秒音频，
+  决定这一声是「进对话」还是「切模式」。两者共用一套麦克风数据，不会互相抢 CPU。
+
+---
+
+## 目录结构
+
+```
+.
+├── app/src/            Android APP 源码（LX04 上运行）
+│   ├── screen/         对话界面、状态接收、前台服务、开机广播
+│   └── android/        唤醒引擎、音频采集/播放、会话控制、UI 桥
+├── box/                音箱端（Android shell 域）
+│   ├── scripts/        守护进程、开机自启、init rc、中转启动
+│   └── model/          唤醒词表与切换词表（纯文本，可直接改）
+├── relay/              中转服务（NAS / 盒子 / Termux 上运行）
+├── tools/              构建脚本、模型下载、KWS 离线实验脚本
+├── tests/              Python 单元测试
+├── config/             设备配置模板
+└── docs/               部署手册、改造总结报告、最终改造方案
+```
+
+---
+
+## 快速开始
+
+### 前置条件
+
+| 条件 | 说明 |
+|---|---|
+| LX04 触屏音箱 | 已开 ADB（`设置 → 关于 → 版本号` 连点 7 次打开开发者选项） |
+| 一台常开机器 | 与音箱同一局域网，能跑 Docker 或 Termux |
+| 豆包语音 API Key | 云端服务商的 Key，**本仓库不提供也不分发** |
+| 工具链（仅构建 APK 时需要） | JDK 17、Android SDK 34 + build-tools 34.0.0、NDK r28c |
+
+### 1. 配置中转
+
+```bash
+cd relay
+python setup_relay.py            # 交互式：填 NAS IP、音箱 IP、豆包 API Key
+docker compose up -d             # 首次会构建镜像
+```
+
+`setup_relay.py` 在本地生成 `private/`（含 Key 与设备令牌）与 `.env`，权限 0600。
+**这些文件已被 `.gitignore` 排除，不要提交。**
+
+### 2. 构建并安装 APP
+
+```bash
+cd tools
+python fetch_kws.py              # 拉取并校验固定版本的 sherpa-onnx 运行时与 KWS 模型
+python build_runtime.py          # 编译 ARMv7 运行时（关闭 TTS/说话人分离等无用模块）
+python build_screen.py           # 产出已签名的 APK
+adb install -r android/build/screen/doubao-screen.apk
+```
+
+只有要改 Java 代码时才需要完整构建。若只想**改唤醒词**：改 `box/model/wake.txt` 后重新推送即可，不用重编译。
+
+### 3. 部署音箱端守护进程
+
+以 root 推到 `/vendor/bin/`：
+
+```bash
+adb push box/scripts/doubao_toggle.sh       /vendor/bin/doubao_toggle.sh
+adb push box/scripts/doubao_autostart.sh    /vendor/bin/doubao_autostart.sh
+adb push box/scripts/doubao_autostart.rc    /vendor/etc/init/doubao_autostart.rc
+adb shell chmod 755 /vendor/bin/doubao_toggle.sh /vendor/bin/doubao_autostart.sh
+adb reboot          # init 只在开机解析一次 rc，改完必须重启
+```
+
+> **注意**：`/vendor` 在部分 ROM 上是只读的，推送前先 `adb shell mount -o remount,rw /vendor`。
+> 推送后务必用 `grep` 校验新特征是否真的落盘（静默失败很常见）。
+
+### 4. 在盒子上跑中转（可选）
+
+如果不用 NAS 而用安卓盒子 / Termux：
+
+```bash
+adb push box/scripts/. /data/data/com.termux/files/home/relay/
+adb shell sh /data/data/com.termux/files/home/relay/precheck.sh
+adb shell sh /data/data/com.termux/files/home/relay/launch.sh
+```
+
+---
+
+## 三种切换入口
+
+| 入口 | 动作 | 落到哪里 | 麦克风 |
+|---|---|---|---|
+| 音量 +/- 同时按 | **反转**当前模式 | 不变 | 随模式 |
+| 屏幕「回到小爱」 | 切到小爱 | 系统桌面 | 让给小爱 |
+| 屏幕「返回」 | 只切界面 | 儿童桌面 | **仍由豆包持有** |
+| 语音「回到小爱」 | 切到小爱 | 系统桌面 | 让给小爱 |
+
+「返回」是零代价的：儿童桌面不会回收豆包进程，所以回到儿童桌面后还能直接喊「豆包」。
+
+「回到小爱」会经过小爱系统桌面，它**回收上一个前台包**（实测竞态，约 0–1/3 概率）。
+被回收后看门狗会立刻拉起进程，约 6 秒内切回豆包会等模型加载，之后恢复秒切。
+细节与规避方式见 [docs/TOGGLE_DEPLOY.md](docs/TOGGLE_DEPLOY.md)。
+
+---
+
+## 唤醒词表
+
+`box/model/wake.txt`：
+
+```txt
+d òu b āo :2.5 #0.20 @豆包
+d òu b āo d òu b āo :3.0 #0.20 @豆包豆包
+```
+
+`box/model/wake_switch.txt`（判别器，只在主引擎命中后回看历史时用）：
+
+```txt
+h uí d ào x iǎo ài :3.0 #0.10 @回到小爱
+h uí d ào x iǎo ài qǐ lái :3.0 #0.10 @回到小爱起来
+...
+```
+
+语法为 sherpa-onnx 官方格式：`声母韵母 :打分 #阈值 @别名`。
+**改词表前请先看 [docs/TOGGLE_DEPLOY.md](docs/TOGGLE_DEPLOY.md) 的实测结论**——
+同前缀的变体词会挤占 `max_active_paths=8` 的 beam 导致召回下降，而音素完全不同的词可以安全共存。
+
+---
+
+## 文档
+
+| 文档 | 内容 |
+|---|---|
+| [docs/TOGGLE_DEPLOY.md](docs/TOGGLE_DEPLOY.md) | 部署手册、切换链路、诊断命令 |
+| [docs/小爱触屏音箱接入豆包-改造总结报告.md](docs/小爱触屏音箱接入豆包-改造总结报告.md) | 全过程记录：14 条问题清单 + 27 条踩坑清单 |
+| [docs/小爱触屏音箱接入豆包-最终改造方案.md](docs/小爱触屏音箱接入豆包-最终改造方案.md) | 可复用的最终方案、横向对比、不足与升级路线 |
+| [docs/architecture.md](docs/architecture.md) | 架构细节 |
+| [docs/quickstart.md](docs/quickstart.md) | 快速上手 |
+| [docs/build.md](docs/build.md) | 构建说明 |
+
+---
+
+## 排错速查
+
+```bash
+# 模式与进程
+adb shell cat /sdcard/doubao_mode          # doubao / xiaoai
+adb shell ps -A | grep lx04
+adb shell getprop debug.doubao.mode        # 注意：这是滞后属性，不是真值
+
+# 守护进程
+adb shell tail -30 /sdcard/doubao_toggle.log
+
+# 唤醒与音频健康度
+adb logcat -d | grep -E "KWS_READY|WAKE_DISCRIM|MIC_FLOW|MIC_STARVED"
+```
+
+`MIC_FLOW` 里的 `reads` / `worst_feed_ms` 是判断麦克风是否被饿死的关键指标：
+正常稳态 `reads≈250`、`worst_feed_ms` 在 130–170 ms 之间。
+
+---
+
+## 已知限制
+
+- **没有真正的 AEC。** 音箱自己的播报声会被麦克风收回，靠能量门与冷却窗口抑制，
+  没有完整全双工回声消除（需要参考信号 + 硬件支持）。
+- **唤醒仍是拼音 KWS 的天花板。** 换算法路线（如端侧流式 ASR 文本匹配）才谈得上彻底解决。
+- **切换词只做了一半。** 目前只支持语音「回到小爱」，没有语音「切到豆包」。
+- **产品化能力为零。** 没有账号体系、家长端、跨天记忆、内容审核。
+- **依赖原厂 mivpm 行为。** 小米系统桌面回收前台包的逻辑不受我们控制。
+
+完整的瓶颈分级与 P0/P1/P2 升级路线见
+[最终改造方案](docs/小爱触屏音箱接入豆包-最终改造方案.md)。
+
+---
+
+## 致谢与许可
+
+本项目建立在 [if-lensman/xiaoai-voice-bridge](https://github.com/if-lensman/xiaoai-voice-bridge)（MIT）之上，
+LX04 终端与 NAS 中转部分为其实现，本仓库贡献了完整的豆包接入、模式切换、唤醒鲁棒性改造与现场运维经验。
+
+- 本项目代码：[MIT License](LICENSE)
+- 第三方组件与模型：[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
+- 唤醒模型：sherpa-onnx `kws-zipformer-wenetspeech-3.3M`，Apache-2.0
+
+**本仓库不包含**：任何 API Key、设备令牌、签名密钥、内网真实地址、厂商固件或解锁工具。
+云端语音服务由其运营方在自有账号下提供，使用与计费条款以其为准。

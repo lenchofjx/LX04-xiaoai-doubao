@@ -1,0 +1,37 @@
+# 设备配置模板
+
+复制为 `box-device-config.json` 后按自己的网络填写。**不要提交真实配置。**
+
+## 字段说明
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `host` | string | 中转服务所在机器的内网 IPv4 |
+| `port` | int | 中转服务监听端口，默认 `18878` |
+| `token` | string | 设备令牌。由 `relay/setup_relay.py` 随机生成（`secrets.token_hex(32)`），**不要手写、不要提交** |
+| `seconds` | int | 单轮会话时长上限，`0` 表示不限制 |
+| `voice_interrupt` | bool | 是否允许语音打断播报。**建议 `false`** —— TTS 自己的声音会被麦克风收回，开启后极易把回答拦腰打断 |
+
+## 示例
+
+```json
+{
+  "host": "192.168.1.120",
+  "port": 18878,
+  "token": "<由 setup_relay.py 生成，请勿填写示例值>",
+  "seconds": 0,
+  "voice_interrupt": false
+}
+```
+
+## 生成方式
+
+不要手写这个文件。运行：
+
+```bash
+cd relay
+python setup_relay.py
+```
+
+它会在本地生成 `private/service-config.json`（权限 0600），
+内容与本模板字段一致，但 `token` 是随机生成的。

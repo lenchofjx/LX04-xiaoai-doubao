@@ -1,0 +1,47 @@
+---
+name: 设备 / 固件信息
+about: 报告问题时提供环境信息，能省掉一轮来回
+title: "[设备] "
+labels: 环境信息
+---
+
+## 设备型号与固件
+
+```bash
+adb shell getprop ro.product.model
+adb shell getprop ro.build.version.incremental
+adb shell getprop ro.build.version.release
+```
+
+- 型号：
+- 固件版本：
+
+## 中转端
+
+- 运行环境（Docker / Termux / 裸 Python）：
+- Python 版本：
+
+## 问题描述
+
+<!-- 做了什么、期望什么、实际什么 -->
+
+## 复现步骤
+
+1.
+2.
+3.
+
+## 日志
+
+<!-- 强烈建议附上以下打点，这是本项目定位问题的主要依据 -->
+
+```bash
+adb logcat -d | grep -E "KWS_READY|WAKE_DISCRIM|MIC_FLOW|MIC_STARVED|DoubaoService"
+adb shell tail -50 /sdcard/doubao_toggle.log
+```
+
+```
+贴这里
+```
+
+## 期望行为 vs 实际行为

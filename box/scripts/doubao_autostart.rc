@@ -1,0 +1,42 @@
+# 豆包对话：开机默认豆包模式 + 音量键在「豆包/小爱」间切换
+# 部署路径：/vendor/etc/init/doubao_autostart.rc （init 只在开机解析一次，改完必须重启）
+#
+# 1) 守护进程跑在 shell 域（能读 /dev/input、能 am、能写 /sdcard、能写 debug.* 属性）
+#    必须带 readproc 组，否则 /proc 是 hidepid=2,gid=3009，它看不见别的进程，
+#    pidof/ps 全部为空 -> 误判豆包没起来 -> 每次切回豆包空等 8 秒。
+#    【2026-12-09】还要带 sdcard_rw 组：APP 按钮 / 语音切换词把请求写在 app 外部
+#    私有目录（getExternalFilesDir），文件属主 u0_a49:sdcard_rw、权限 rw-rw----；
+#    sdcardfs 忽略 chmod/chown，shell 域又被 SELinux 拒了 dac_override /
+#    dac_read_search，不带这个组就既读不到、也没有目录写权限去删除。
+#    init 只在开机解析一次 rc，改完本文件必须重启才生效。
+# 2) shell 域无权 start/stop mivpm（ctl.start/ctl.stop 被 SELinux 拒），
+#    所以由下面的 on property 规则让 init 自己去开关。
+# 3) 【关键】小爱固件唤醒（mivpm）要一直运行，绝不 stop。
+#    它会保持音频 DSP 的采集通道通电；一旦 stop，通道下电，下次无论谁开麦克风
+#    都要重新上电，硬件 hw_ptr 前 5 秒完全不动、之后才爬升，实测 10-15 秒才满速
+#    （那正是「切回豆包要等 5-10 秒」的来源，是硬件行为，APK 侧绕不过去）。
+#    保持运行后实测：豆包让出麦克风时 hw_ptr 仍 16292 帧/秒，豆包重开 worst_read=40ms，零爬坡。
+#    豆包后开可以抢过麦克风（先开的小爱听不到），所以豆包模式下小爱是聋的，不干扰。
+# 4) 开机：先起 mivpm（给 DSP 上电），再拉守护进程，最后拉豆包前台服务（抢麦）。
+
+service doubao_toggle /system/bin/sh /vendor/bin/doubao_toggle.sh
+    class late_start
+    user root
+    group root input readproc log sdcard_rw
+    seclabel u:r:shell:s0
+    disabled
+
+# 守护进程写这个属性 -> init 确保小爱固件语音唤醒（mivpm）在跑（已运行则是空操作）
+on property:debug.doubao.mode=xiaoai
+    start mivpm
+
+# 只有「切到小爱」时会被短暂写成 doubao 一次，用来强制 mivpm 重新初始化
+# （它被豆包抢占过，通道状态需要重置）。千万别用它做常规关小爱 ——
+# 一 stop，DSP 采集通道就下电，下次开麦克风要 10-15 秒才满速。
+on property:debug.doubao.mode=doubao
+    stop mivpm
+
+on property:sys.boot_completed=1
+    start mivpm
+    start doubao_toggle
+    exec u:r:shell:s0 -- /system/bin/sh /vendor/bin/doubao_autostart.sh
