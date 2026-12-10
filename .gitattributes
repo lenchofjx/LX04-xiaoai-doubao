@@ -1,0 +1,16 @@
+# 统一以 LF 存入仓库。
+# shell 脚本一旦被写成 CRLF，/system/bin/sh 会直接起不来（init 服务反复 restarting），
+# 这是本项目实际踩过的坑，因此在仓库层面强制。
+* text=auto eol=lf
+
+*.sh   text eol=lf
+*.rc   text eol=lf
+*.py   text eol=lf
+*.java text eol=lf
+*.cpp  text eol=lf
+*.md   text eol=lf
+*.yml  text eol=lf
+*.json text eol=lf
+*.txt  text eol=lf
+
+*.png  binary
