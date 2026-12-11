@@ -22,7 +22,7 @@
 ### 1. 验证 getevent 能捕获真实物理按键
 ```bash
 ADB="D:/WorkBuddy/2026-12-05-13-21-40/tools/platform-tools/adb.exe"
-D="$ADB -s 192.168.1.209:5555"
+D="$ADB -s 192.168.1.101:5555"
 # 开一个 20 秒监听
 $D shell "timeout 20 getevent -t /dev/input/event0 > /sdcard/keytest.log 2>&1" &
 # 【此时立刻去按音箱音量+/-几下】
@@ -41,7 +41,7 @@ $D shell "cat /sdcard/keytest.log"
 ```bash
 export MSYS_NO_PATHCONV=1
 ADB="D:/WorkBuddy/2026-12-05-13-21-40/tools/platform-tools/adb.exe"
-D="$ADB -s 192.168.1.209:5555"
+D="$ADB -s 192.168.1.101:5555"
 SRC="D:/WorkBuddy/2026-12-05-13-21-40/xiaoai-voice-bridge/run/box"
 
 # 1. vendor 分区 remount 可写（重启后会恢复只读，每次都要）

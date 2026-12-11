@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# 豆包中转常驻看门狗（192.168.1.120 盒子 / Termux）
+# 豆包中转常驻看门狗（NAS 盒子 / Termux）
 #   - relay 进程一退出就重拉（崩溃、监听 socket 失效主动退出都算）
 #   - 日志轮转：超过 8MB 原地截断只保留末尾 100 行，另有后台每 20 秒巡检。
 #     2026-12-09 事故：asyncio accept 异常无限重试，16 小时把 relay_launch.log

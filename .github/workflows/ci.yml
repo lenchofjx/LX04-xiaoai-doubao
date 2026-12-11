@@ -41,30 +41,4 @@ jobs:
           fetch-depth: 0
 
       - name: 确认无私钥、令牌与真实内网地址
-        run: |
-          set -e
-          fail=0
-
-          # 1) 私钥与常见密钥格式
-          if git grep -nIE '(BEGIN [A-Z ]*PRIVATE KEY|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})' -- . ; then
-            echo "::error::发现疑似密钥"
-            fail=1
-          fi
-
-          # 2) 配置文件不应入库
-          if git ls-files | grep -E '(^|/)\.secrets/|(^|/)private/|\.keystore$|\.jks$|(^|/)\.env$'; then
-            echo "::error::发现不应入库的密钥文件"
-            fail=1
-          fi
-
-          # 3) 真实内网地址（示例配置里的 192.168.1.x 允许）
-          #    注意：git grep -E 不支持前瞻，这里先列出所有命中再逐行排除示例段
-          hits=$(git grep -nIE '192\.168\.[0-9]+\.[0-9]+' -- . || true)
-          bad=$(printf '%s\n' "$hits" | grep -vE '192\.168\.1\.[0-9]+' || true)
-          if [ -n "$bad" ]; then
-            printf '%s\n' "$bad"
-            echo "::error::发现疑似真实内网地址"
-            fail=1
-          fi
-
-          exit $fail
+        run: python tools/check_repo_hygiene.py .

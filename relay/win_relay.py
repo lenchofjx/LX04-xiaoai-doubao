@@ -30,8 +30,9 @@ def _read_key():
 
 cloud.read_key = _read_key
 
-# 固定设备 IP（音箱），避免依赖环境变量传递
-os.environ['DEVICE_IP'] = '192.168.1.209'
+# 设备 IP（音箱）：优先读环境变量，缺省用文档示例地址。
+# 发布版不写死真实内网地址，按自己的网络改 .env 或直接设 DEVICE_IP。
+os.environ.setdefault('DEVICE_IP', '192.168.1.101')
 
 from relay import DEVICE_IP, PORT, conversation
 from transport import ERROR, write_frame

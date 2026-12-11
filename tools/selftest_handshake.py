@@ -1,12 +1,14 @@
 """模拟 LX04 客户端连中转，验证设备令牌握手与 ready 响应。不发音频、不开豆包会话。"""
 import asyncio
 import json
+import os
 import struct
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 CFG = json.loads((ROOT / '.secrets' / 'service-config.json').read_text())
-HOST = '192.168.1.120'
+# 中转主机地址：优先环境变量，其次取本机配置，最后用文档示例地址。
+HOST = os.environ.get('RELAY_HOST') or CFG.get('host') or '192.168.1.100'
 PORT = CFG['port']
 
 
