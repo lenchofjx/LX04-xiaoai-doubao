@@ -35,6 +35,7 @@ cloud.read_key = _read_key
 os.environ.setdefault('DEVICE_IP', '192.168.1.101')
 
 from relay import DEVICE_IP, PORT, conversation
+from listener_guard import is_listener_failure, socket_is_alive
 from transport import ERROR, write_frame
 
 
@@ -54,20 +55,22 @@ async def main():
     finished = asyncio.Event()
     status = {'mode': 'persistent', 'running': False, 'active_session': False, 'completed_sessions': 0}
 
-    # 【2026-12-09 事故防护】监听 socket 失效后，asyncio 的 _accept_connection 回调会抛
-    # OSError(EINVAL) 并被无限重试。实测 12-08 20:34 启动的进程刷了 16 小时，
+    # 【2026-12-09 事故防护】监听 socket 失效后，asyncio 的 accept 回调会抛
+    # OSError 并被无限重试。实测 12-08 20:34 启动的进程刷了 16 小时，
     # 把 relay_launch.log 写到 1GB、/data 只剩 48MB、18878 掉监听，
     # 音箱端直接报 SESSION_FAILED SocketException。这里捕获后立刻退出，
     # 由 start_relay.sh 的看门狗重启，绝不允许它继续刷日志。
+    # 判定逻辑在 listener_guard（与 win_relay 共用，两边不再各写一份）。
+    loop = asyncio.get_running_loop()
+
     def _loop_exception_handler(loop, context):
         exc = context.get('exception')
-        msg = context.get('message', '')
-        if 'accept_connection' in msg and isinstance(exc, OSError):
+        if is_listener_failure(context.get('message', ''), exc):
             print(f'[guard] listening socket died: {exc}; exiting for restart', flush=True)
             os._exit(1)
         loop.default_exception_handler(context)
 
-    asyncio.get_running_loop().set_exception_handler(_loop_exception_handler)
+    loop.set_exception_handler(_loop_exception_handler)
 
     def save():
         target = out / 'service-status.json'
@@ -123,7 +126,6 @@ async def main():
     print(f'[win_relay] listening on {listen_host}:{PORT}, device={DEVICE_IP}', flush=True)
 
     # Windows: 仅注册 SIGINT；另可用停止文件 data/stop 触发退出
-    loop = asyncio.get_running_loop()
     with contextlib.suppress(Exception):
         loop.add_signal_handler(signal.SIGINT, finished.set)
 
@@ -137,12 +139,10 @@ async def main():
             ticks += 1
             if ticks % 5 == 0:
                 # 监听 socket 也可能静默失效（不触发 accept 回调），定期自检兜底。
-                try:
-                    for sock in server.sockets:
-                        sock.getsockname()
-                except OSError as exc:
-                    print(f'[guard] listening socket invalid: {exc}; exiting for restart', flush=True)
-                    os._exit(1)
+                for sock in server.sockets:
+                    if not socket_is_alive(sock):
+                        print('[guard] listening socket invalid; exiting for restart', flush=True)
+                        os._exit(1)
 
     watcher = asyncio.create_task(watch_stop())
     try:

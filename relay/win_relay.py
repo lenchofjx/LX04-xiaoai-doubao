@@ -35,6 +35,7 @@ cloud.read_key = _read_key
 os.environ.setdefault('DEVICE_IP', '192.168.1.101')
 
 from relay import DEVICE_IP, PORT, conversation
+from listener_guard import is_listener_failure, socket_is_alive
 from transport import ERROR, write_frame
 
 
@@ -53,6 +54,19 @@ async def main():
     busy = False
     finished = asyncio.Event()
     status = {'mode': 'persistent', 'running': False, 'active_session': False, 'completed_sessions': 0}
+
+    # 监听 socket 失效时退出，让外部看门狗接管；普通会话异常仍由 asyncio 处理。
+    # 判定逻辑在 listener_guard（与 box_relay 共用，两边不再各写一份）。
+    loop = asyncio.get_running_loop()
+
+    def _loop_exception_handler(loop, context):
+        exc = context.get('exception')
+        if is_listener_failure(context.get('message', ''), exc):
+            print(f'[guard] listening socket died: {exc}; exiting for restart', flush=True)
+            os._exit(1)
+        loop.default_exception_handler(context)
+
+    loop.set_exception_handler(_loop_exception_handler)
 
     def save():
         target = out / 'service-status.json'
@@ -108,16 +122,23 @@ async def main():
     print(f'[win_relay] listening on {listen_host}:{PORT}, device={DEVICE_IP}', flush=True)
 
     # Windows: 仅注册 SIGINT；另可用停止文件 data/stop 触发退出
-    loop = asyncio.get_running_loop()
     with contextlib.suppress(Exception):
         loop.add_signal_handler(signal.SIGINT, finished.set)
 
     async def watch_stop():
+        ticks = 0
         while not finished.is_set():
             await asyncio.sleep(1)
             if (out / 'stop').exists():
                 finished.set()
                 return
+            ticks += 1
+            if ticks % 5 == 0:
+                # 监听 socket 也可能静默失效（不触发 accept 回调），定期自检兜底。
+                for sock in server.sockets:
+                    if not socket_is_alive(sock):
+                        print('[guard] listening socket invalid; exiting for restart', flush=True)
+                        os._exit(1)
 
     watcher = asyncio.create_task(watch_stop())
     try:
