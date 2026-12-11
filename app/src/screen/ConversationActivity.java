@@ -22,6 +22,9 @@ public final class ConversationActivity extends Activity {
     TextView hint;
     LinearLayout previousBox,currentBox;
     ScrollView scroll;
+    /** 【2026-12-11】唤醒词选择面板：点顶栏「唤醒词」展开，选中后自动收起。 */
+    LinearLayout wakePanel;
+    TextView wakePanelTitle;
     String renderedTurn="";
     /** 已经在回桌面的路上：翻译成「别再响应第二次切换广播」，否则会重复 finish / 重复跳桌面。 */
     boolean leaving;
@@ -66,8 +69,15 @@ public final class ConversationActivity extends Activity {
         handler.postDelayed(new Runnable(){public void run() {goHome();}},80);
         handler.postDelayed(new Runnable(){public void run() {if(!isFinishing())finish();}},900);
     }
-    /** 只回桌面，不动模式（语音切换词走这条：守护进程稍后才收麦克风）。 */
+    /** 只回桌面，不动模式（语音切换词走这条：守护进程稍后才收麦克风）。
+     *  【2026-12-11 修复】必须置 leaving：语音说「回到小爱」时本页只是退到后台、
+     *  并没有 finish，如果留着 leaving=false，一旦系统把本页短暂 resume（或用户
+     *  手指擦到屏幕），onResume 就会当成「用户主动进豆包页」而发 doubao 请求，
+     *  把刚切好的小爱模式又改回豆包 —— 实测就是「语音切完，唤醒模式还是豆包」。
+     *  置位后 onResume 会消费掉这个标志并跳过自动抢麦，用户之后主动点磁贴进来
+     *  时 leaving 已被消费，仍然能自动要回麦克风。 */
     void leaveToHome(String message,int delayMs) {
+        leaving=true;
         if(message!=null&&!message.isEmpty())showHint(message);
         handler.postDelayed(new Runnable(){public void run() {goHome();}},Math.max(0,delayMs));
     }
@@ -78,6 +88,61 @@ public final class ConversationActivity extends Activity {
      *  页面只是退到后台，语音喊「回到小爱」时仍要能走 leaveToHome 的收尾。 */
     void backToKids() {
         if(!HomeReturn.goKids(this))showHint("没找到儿童桌面");
+    }
+    /** 【2026-12-11】唤醒词面板的展开/收起。 */
+    private void toggleWakePanel() {
+        if(wakePanel==null)return;
+        boolean visible=wakePanel.getVisibility()==View.VISIBLE;
+        wakePanel.setVisibility(visible?View.GONE:View.VISIBLE);
+        if(!visible)refreshWakePanel();
+    }
+    /** 重画面板：标出当前生效的唤醒词。 */
+    private void refreshWakePanel() {
+        if(wakePanel==null||wakePanelTitle==null)return;
+        String current=WakeWords.currentId(getFilesDir());
+        wakePanelTitle.setText("选择唤醒词 · 当前："+WakeWords.byId(current).label);
+        // 选项在面板的子容器里（标题占了第 0 个），逐层找带 tag 的 TextView。
+        for(int i=0;i<wakePanel.getChildCount();i++) {
+            View child=wakePanel.getChildAt(i);
+            if(!(child instanceof LinearLayout))continue;
+            LinearLayout group=(LinearLayout)child;
+            for(int j=0;j<group.getChildCount();j++) {
+                View option=group.getChildAt(j);
+                if(!(option instanceof TextView))continue;
+                Object tag=option.getTag();
+                if(!(tag instanceof WakeWords.Choice))continue;
+                WakeWords.Choice choice=(WakeWords.Choice)tag;
+                boolean selected=choice.id.equals(current);
+                TextView view=(TextView)option;
+                view.setTextColor(Color.parseColor(selected?"#83DDC7":"#C3D0E2"));
+                view.setBackground(card(selected?"#1B3A34":"#1B293D"));
+            }
+        }
+    }
+    /** 应用新的唤醒词：重写词表 + 请求服务重建引擎。 */
+    private void applyWakeWord(String id) {
+        WakeWords.Choice choice=WakeWords.byId(id);
+        if(choice.id.equals(WakeWords.currentId(getFilesDir()))) {
+            showHint("当前已经是「"+choice.label+"」");
+            toggleWakePanel();
+            return;
+        }
+        // 先落盘：即使服务没起来（进程被杀），下次启动也会用新词表。
+        if(!WakeWords.apply(getFilesDir(),choice.id)) {
+            showHint("切换失败 · 词表写入失败");
+            return;
+        }
+        try {
+            Intent intent=new Intent(this,VoiceService.class);
+            intent.setAction(VoiceService.ACTION_SET_WAKE_WORD);
+            intent.putExtra("wake_word_id",choice.id);
+            startService(intent);
+            showHint("唤醒词已改为「"+choice.label+"」");
+        } catch(Throwable e) {
+            showHint("已保存「"+choice.label+"」· 服务重启后生效");
+        }
+        toggleWakePanel();
+        refreshWakePanel();
     }
     /** 把系统桌面拉到前台。
      *  为什么不能只 finish()：实测会退回任务栈下一层（小爱锁屏 / 技能页），不是桌面。
@@ -146,7 +211,31 @@ public final class ConversationActivity extends Activity {
         back.setOnClickListener(v->backToKids());
         LinearLayout.LayoutParams backParams=new LinearLayout.LayoutParams(-2,-2);backParams.leftMargin=dp(7);
         header.addView(back,backParams);
+        // 【2026-12-11】唤醒词入口：点开面板选一个固定候选词。
+        TextView wake=button("唤醒词","");wake.setTextColor(Color.parseColor("#B9C8DC"));
+        wake.setOnClickListener(v->toggleWakePanel());
+        LinearLayout.LayoutParams wakeParams=new LinearLayout.LayoutParams(-2,-2);wakeParams.leftMargin=dp(7);
+        header.addView(wake,wakeParams);
         root.addView(header,new LinearLayout.LayoutParams(-1,dp(36)));
+
+        // 【2026-12-11 唤醒词选择面板】固定候选词，点一个即切换。
+        // 做成「浮层」而不是插进竖直流里：展开时盖在对话区上方，
+        // 收起时完全不占空间，6 个选项也能一次全显示（屏幕只有 800x480）。
+        wakePanel=new LinearLayout(this);wakePanel.setOrientation(LinearLayout.VERTICAL);
+        wakePanel.setPadding(dp(10),dp(7),dp(10),dp(7));wakePanel.setBackground(card("#162131"));
+        wakePanel.setVisibility(View.GONE);
+        wakePanelTitle=text("",12,"#8797AC");wakePanel.addView(wakePanelTitle);
+        LinearLayout wakeOptions=new LinearLayout(this);wakeOptions.setOrientation(LinearLayout.VERTICAL);
+        for(WakeWords.Choice choice:WakeWords.CHOICES) {
+            TextView option=text("  "+choice.label,14,"#C3D0E2");
+            option.setGravity(Gravity.CENTER_VERTICAL);
+            option.setPadding(dp(10),dp(7),dp(10),dp(7));
+            option.setTag(choice);
+            option.setOnClickListener(v->applyWakeWord(((WakeWords.Choice)((TextView)v).getTag()).id));
+            LinearLayout.LayoutParams op=new LinearLayout.LayoutParams(-1,-2);op.topMargin=dp(4);
+            wakeOptions.addView(option,op);
+        }
+        wakePanel.addView(wakeOptions,new LinearLayout.LayoutParams(-1,-2));
 
         previousBox=new LinearLayout(this);previousBox.setOrientation(LinearLayout.VERTICAL);
         previousBox.setPadding(dp(10),dp(7),dp(10),dp(7));previousBox.setBackground(card("#162131"));
@@ -179,6 +268,11 @@ public final class ConversationActivity extends Activity {
 
         // 提示条浮在按钮行上方：切到豆包 / 切回小爱 / 切换超时都用它，位置固定、自动消失。
         FrameLayout frame=new FrameLayout(this);frame.addView(root,new FrameLayout.LayoutParams(-1,-1));
+        // 【2026-12-11】唤醒词面板作为浮层盖在对话区上方：展开时不动主布局，
+        // 收起时完全不占空间（800x480 的屏放 6 个选项正好不裁切）。
+        FrameLayout.LayoutParams wakeOverlayParams=new FrameLayout.LayoutParams(-1,-2,Gravity.TOP|Gravity.START);
+        wakeOverlayParams.setMargins(dp(16),dp(52),dp(16),0);
+        frame.addView(wakePanel,wakeOverlayParams);
         hint=text("",13,"#F2F5FB");hint.setGravity(Gravity.CENTER);
         hint.setPadding(dp(16),dp(9),dp(16),dp(9));hint.setBackground(card("#2C3E5C"));
         hint.setMaxWidth(dp(360));hint.setVisibility(View.GONE);hint.setAlpha(0f);
@@ -190,12 +284,18 @@ public final class ConversationActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         StateReceiver.visible=this;
-        leaving=false;   // 回桌面后本页留在后台，下次重新进前台要能再次响应切换
+        // 【2026-12-11 修复】先把「这次 resume 是不是我们自己发起的离开」记下来，再清标志。
+        // 旧写法先 leaving=false 再判断 !leaving，条件恒为真 —— 语音说完「回到小爱」、
+        // 页面被系统短暂 resume 时会立刻发 doubao 请求，把小爱模式又改回豆包。
+        // 现在：leaving=true 的这次 resume 跳过自动抢麦（并消费掉标志），
+        // 用户之后主动点磁贴进来时标志已是 false，仍然自动要回麦克风。
+        boolean returningFromLeave=leaving;
+        leaving=false;
         render();
         // 从小爱模式点「豆包对话」磁贴进来时，服务还停在 PAUSE（麦克风让给小爱）。
         // 这一页就是豆包意图本身，直接要回麦克风，用户不用再去按音量双键。
-        System.out.println("RESUME paused="+micPaused()+" leaving="+leaving);
-        if(!leaving&&micPaused()) {requestSwitch("doubao");showHint("正在切换回豆包…");}
+        System.out.println("RESUME paused="+micPaused()+" fromLeave="+returningFromLeave);
+        if(!returningFromLeave&&micPaused()) {requestSwitch("doubao");showHint("正在切换回豆包…");}
     }
     void render() {
         String state=StateReceiver.state,label="待机 · 本地唤醒";

@@ -147,3 +147,70 @@ logcat：`MICO.util ... quit package local.lx04.doubao.screen` → `ActivityMana
 $D logcat -d | grep -E "HINT|MODE_EVENT|HOME_RETURN|Force stopping local|KWS_READY"
 # 期望：HINT 正在切回小爱… → HOME_RETURN home → (可能) Force stopping → 进程 RESUME 自愈
 ```
+
+---
+
+## 八、唤醒词可配置（2026-12-11）
+
+豆包页顶栏「唤醒词」→ 选固定候选词，立刻生效（引擎重建实测 **2.4 秒**）。
+
+| 环节 | 实现 |
+|---|---|
+| 候选词与阈值 | `app/src/screen/WakeWords.java` 的 `CHOICES`（6 个） |
+| 选择持久化 | `files/wake_word`（只存 id） |
+| 词表落盘 | `files/model/wake.txt` = 候选词行 + `回到小爱` 行 |
+| 触发重建 | `VoiceService.ACTION_SET_WAKE_WORD` → `SessionControl.reloadRequested` |
+| 真正重建点 | `WakeEndpoint.runForever` 外层循环，`captureLoop` 返回 `RELOAD` 时执行 |
+
+**为什么必须重建引擎**：`kws_bridge.cpp` 里 `keywords_file` 是 `create()` 时的字符串，
+spotter 创建后不再读文件。改 `wake.txt` 不会自动生效。
+
+**重建时机**：`captureLoop` 一发现 `reloadRequested` 就返回 `RELOAD`，`finally` 先释放麦克风，
+外层再新建引擎。这样不必等切到小爱模式才生效；重建窗口没有引擎在跑，不会误唤醒。
+
+**离线实测**（`tools/kws_ship_config_test.py`，与设备同版本 sherpa-onnx 1.13.5，
+出货配置 = 候选词 + `回到小爱`，`max_active_paths=8`）：
+
+| 候选词 | 4 档语速召回 | 误报 | 切换词召回 |
+|---|---|---|---|
+| 豆包 | 3/4（+60% 漏） | 1/17 | 7/7 |
+| 豆包豆包 / 你好小豆 / 豆包同学 / 小豆小豆 / 小豆同学 | 4/4 | 0/17 | 7/7 |
+
+**6 个候选词不能同时挂**：实测同时挂载时「豆包豆包」「豆包同学」掉到 0/4——它们与
+「豆包」共享 `d òu b āo` 前缀，互相抢 `max_active_paths=8` 的 beam。所以设计成「一次只挂一个」。
+切换词「回到小爱」音素完全不同，与任一候选词共存都不影响召回。
+
+**拼音可表达性**：`tokens.txt` 只有 224 个拼音单元、零汉字。加新候选词前先用
+`sherpa_onnx.text2token(word, tokens=..., tokens_type='ppinyin')` 确认每个音节都能落到已有单元
+（例如轻声 `ao` 不存在，轻声变体无法表达）。
+
+### 已修的 bug：语音切到小爱后模式又被改回豆包
+
+**现象**：语音说「回到小爱」→ 界面回到桌面，但唤醒模式仍是豆包；按钮点「回到小爱」则正常。
+
+**根因**：`ConversationActivity.onResume()` 原来是
+
+```java
+leaving=false;                 // 先无条件清空
+...
+if(!leaving && micPaused()) {  // 条件恒为真
+    requestSwitch("doubao");   // 每次都自动抢麦
+}
+```
+
+语音切换只让页面**退到后台**（不像按钮路径会 `finish()`）。系统在合适时机把它短暂 resume 一下，
+`onResume` 就误判成「用户主动进豆包页」，立刻发 `doubao` 请求把小爱模式改回去。
+守护进程日志证据：`switch req: target=doubao ... already doubao, ignored` 紧跟在语音切换之后。
+
+**修复**：
+1. `onResume` 先记旧值再清空——`boolean returningFromLeave=leaving; leaving=false;`，用旧值判断。
+2. `leaveToHome()` 补 `leaving=true`（语音路径原本压根没置位）。
+
+**回归注意**：`leaving=true` 的那次 resume 会跳过自动抢麦并消费掉标志；
+用户之后主动点磁贴进来时标志已是 false，仍能自动要回麦克风（实测 0.6s 出声，行为不变）。
+
+> **自测陷阱**：用同一台设备外放 TTS 音频去测唤醒不可靠——默认音源是
+> `VOICE_RECOGNITION`（带 AEC），会把自己的扬声器声音消掉，日志表现为
+> `rmsL=3 peakL<30`。要复现设备采集效果需临时删 `files/use_voicerec` 改用 `MIC`
+> 音源（测完记得恢复）。
+

@@ -8,6 +8,8 @@ import java.io.FileOutputStream;
 /** Foreground-service local wake -> conversation -> standby loop. */
 public final class WakeEndpoint {
     private static final int STOP=-1,PAUSE=0,WAKE=1,SWITCH=2;
+    /** 【2026-12-11】词表变更：退出采集、释放麦克风、重建主引擎。 */
+    private static final int RELOAD=3;
     /** 语音切换命中后的冷却 / 抑制窗口：请求已发出、守护进程还没 PAUSE 的这几百毫秒里，
      *  别让同一句话又把主词带进一次对话。两个窗口都取 5 秒，覆盖一次切换的全过程。
      *  【2026-12-09】切回豆包（ACTION_RESUME）时会把 lastSwitchAt 清零，避免窗口把
@@ -122,6 +124,10 @@ public final class WakeEndpoint {
             while(SessionControl.enabled && SystemClock.elapsedRealtime()<deadline) {
                 // 暂停：立刻跳出，finally 释放麦克风（进程与推理引擎都保留）
                 if(SessionControl.paused) return PAUSE;
+                // 【2026-12-11 唤醒词可配置】用户改了唤醒词：现在就把麦克风还回去，
+                // 让外层重建引擎（~5 秒模型加载）。这样不必等用户切到小爱模式才生效。
+                // 这里返回 RELOAD 而不是继续跑：重建期间没有引擎，喊什么都不会误触发。
+                if(SessionControl.reloadRequested) return RELOAD;
                 if(starved[0]) throw new IllegalStateException("Standby mic starved");
                 if("wake".equals(SessionControl.poll())) {
                     UiBridge.state("connecting",true,true);return WAKE;
@@ -262,42 +268,74 @@ public final class WakeEndpoint {
         // onStartCommand 已经把 paused 置 true。若在此覆盖成 false，预热进程会立刻抢麦把小爱顶聋。
         PcmPlayer.context();SessionControl.enabled=true;
         UiBridge.state("standby",false,true);
-        long t0=SystemClock.elapsedRealtime();
         // 判别引擎单独创建：它加载失败只损失「语音切换」，绝不能拖垮主唤醒。
         // 它不参与流式 feed，只在主引擎命中后回看历史音频做一次判别（见 HISTORY_BLOCKS）。
         KwsEngine switchEngine=null;
         try {switchEngine=new KwsEngine(switchModel);System.out.println("SWITCH_KWS_READY");}
         catch(Throwable e) {System.out.println("SWITCH_KWS_DISABLED "+e.getClass().getSimpleName());}
-        try(KwsEngine engine=new KwsEngine(model)) {
-            // 模型加载完成才打这一行：切回豆包快不快，全看它结束得早不早。
-            System.out.println("KWS_READY load_ms="+(SystemClock.elapsedRealtime()-t0)
-                +" paused="+SessionControl.paused+" discrim="+(switchEngine!=null?"on":"off"));
-            SessionControl.engine=engine;
-            boolean wasPaused=false;
+        try {
+            // 【2026-12-11 唤醒词可配置】主引擎改成「可重建」结构：
+            // 词表改了之后需要重新创建 spotter（keywords_file 在 create() 时固化，
+            // 改文件不会自动生效），而模型加载要 ~5 秒。
+            // 所以循环体每次进来都新建引擎，reloadRequested 置位且当前处于
+            // 小爱模式（paused，麦克风已让出）时才重建 —— 重建窗口不抢麦，
+            // 也不会把新引擎尚未就绪时喊的词漏掉。
             while(SessionControl.enabled) {
-                if(SessionControl.paused) {wasPaused=true;SystemClock.sleep(100);continue;}
-                // 守护进程 RESUME（按键/按钮切回豆包）后立刻清掉切换冷却，
-                // 否则 5 秒抑制窗口会把切回来后的第一句「豆包」也吞掉。
-                if(wasPaused) {lastSwitchAt=-100000L;wasPaused=false;}
-                engine.reset();if(switchEngine!=null)switchEngine.reset();
-                int result=waitForWake(engine,switchEngine,reqExt,reqInt,Long.MAX_VALUE);
-                if(result==STOP) break;
-                if(result==SWITCH) {
-                    // 【体验/正确性】等守护进程真正 PAUSE 再回到待机循环：
-                    // 旧版只 sleep 300ms 就继续采集，切换的那 1 秒里麦克风还开着，
-                    // 同一句话的尾音/回声会再次命中主词，而此时判别历史刚被清空，
-                    // 判别失败 -> 被当成「豆包」唤醒进对话（用户说的「有时还会唤醒豆包」）。
-                    long t=SystemClock.elapsedRealtime();
-                    while(!SessionControl.paused && SessionControl.enabled
-                            && SystemClock.elapsedRealtime()-t<SWITCH_WAIT_PAUSE_MS) SystemClock.sleep(50);
-                    System.out.println("VOICE_SWITCH_PAUSE paused="+SessionControl.paused
-                        +" wait_ms="+(SystemClock.elapsedRealtime()-t));
-                    if(!SessionControl.paused) writeRequest(reqExt,reqInt,"xiaoai"); // 兜底重发，幂等
-                    continue;
+                long t0=SystemClock.elapsedRealtime();
+                KwsEngine engine=new KwsEngine(model);
+                // 模型加载完成才打这一行：切回豆包快不快，全看它结束得早不早。
+                System.out.println("KWS_READY load_ms="+(SystemClock.elapsedRealtime()-t0)
+                    +" paused="+SessionControl.paused+" discrim="+(switchEngine!=null?"on":"off")
+                    +" wake_word="+SessionControl.wakeWordId);
+                SessionControl.engine=engine;
+                boolean wasPaused=false;
+                boolean rebuilt=false;
+                while(SessionControl.enabled&&!rebuilt) {
+                    // 词表待重载：只在麦克风不在我们手上时才做。
+                    if(SessionControl.reloadRequested&&SessionControl.paused) {
+                        SessionControl.reloadRequested=false;
+                        System.out.println("KWS_RELOAD wake_word="+SessionControl.wakeWordId);
+                        rebuilt=true;
+                        break;
+                    }
+                    if(SessionControl.paused) {wasPaused=true;SystemClock.sleep(100);continue;}
+                    // 守护进程 RESUME（按键/按钮切回豆包）后立刻清掉切换冷却，
+                    // 否则 5 秒抑制窗口会把切回来后的第一句「豆包」也吞掉。
+                    if(wasPaused) {lastSwitchAt=-100000L;wasPaused=false;}
+                    engine.reset();if(switchEngine!=null)switchEngine.reset();
+                    int result=waitForWake(engine,switchEngine,reqExt,reqInt,Long.MAX_VALUE);
+                    if(result==STOP) break;
+                    if(result==RELOAD) {
+                        // 词表变了：麦克风已在 captureLoop 的 finally 里释放，
+                        // 这里直接重建引擎（~5 秒），不必等切到小爱模式。
+                        SessionControl.reloadRequested=false;
+                        System.out.println("KWS_RELOAD wake_word="+SessionControl.wakeWordId);
+                        rebuilt=true;
+                        break;
+                    }
+                    if(result==SWITCH) {
+                        // 【体验/正确性】等守护进程真正 PAUSE 再回到待机循环：
+                        // 旧版只 sleep 300ms 就继续采集，切换的那 1 秒里麦克风还开着，
+                        // 同一句话的尾音/回声会再次命中主词，而此时判别历史刚被清空，
+                        // 判别失败 -> 被当成「豆包」唤醒进对话（用户说的「有时还会唤醒豆包」）。
+                        long t=SystemClock.elapsedRealtime();
+                        while(!SessionControl.paused && SessionControl.enabled
+                                && SystemClock.elapsedRealtime()-t<SWITCH_WAIT_PAUSE_MS) SystemClock.sleep(50);
+                        System.out.println("VOICE_SWITCH_PAUSE paused="+SessionControl.paused
+                            +" wait_ms="+(SystemClock.elapsedRealtime()-t));
+                        if(!SessionControl.paused) writeRequest(reqExt,reqInt,"xiaoai"); // 兜底重发，幂等
+                        continue;
+                    }
+                    try {AudioEndpoint.run(new String[]{config});}
+                    catch(Exception e) {System.out.println("SESSION_FAILED "+e.getClass().getSimpleName());UiBridge.state("error",false,false);}
+                    SessionControl.clear();SystemClock.sleep(500);
                 }
-                try {AudioEndpoint.run(new String[]{config});}
-                catch(Exception e) {System.out.println("SESSION_FAILED "+e.getClass().getSimpleName());UiBridge.state("error",false,false);}
-                SessionControl.clear();SystemClock.sleep(500);
+                engine.close();
+                SessionControl.engine=null;
+                if(!rebuilt)break;
+                // 重建前先让出麦克风（paused 已经在上面保证了这一点），
+                // 模型加载 ~5 秒，期间不占用麦克风。
+                SystemClock.sleep(200);
             }
         } finally {
             if(switchEngine!=null)try {switchEngine.close();}catch(Exception ignored){}

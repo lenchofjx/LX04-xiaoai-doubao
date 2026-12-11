@@ -166,11 +166,33 @@ adb shell sh /data/data/com.termux/files/home/relay/launch.sh
 
 ## 唤醒词表
 
-`box/model/wake.txt`：
+### APP 内切换（推荐）
+
+豆包对话页顶栏「唤醒词」按钮可选 6 个固定候选词，选中即生效（引擎约 2.4 秒重建）：
+
+| 候选词 | 词表 | 4 档语速召回 | 误报 | 与「回到小爱」共存 |
+|---|---|---|---|---|
+| 豆包 | `d òu b āo :2.5 #0.20` | 3/4（+60% 漏） | 1/17 | 7/7 |
+| 豆包豆包 | `d òu b āo d òu b āo :3.0 #0.15` | 4/4 | 0/17 | 7/7 |
+| 你好小豆 | `n ǐ h ǎo x iǎo d òu :3.0 #0.15` | 4/4 | 0/17 | 7/7 |
+| 豆包同学 | `d òu b āo t óng x ué :3.0 #0.15` | 4/4 | 0/17 | 7/7 |
+| 小豆小豆 | `x iǎo d òu x iǎo d òu :3.0 #0.15` | 4/4 | 0/17 | 7/7 |
+| 小豆同学 | `x iǎo d òu t óng x ué :3.0 #0.15` | 4/4 | 0/17 | 7/7 |
+
+数据来源 `tools/kws_ship_config_test.py`（与设备同版本 sherpa-onnx 1.13.5，出货配置 = 候选词 + `回到小爱`，
+`max_active_paths=8`；召回含 `-30% / +0% / +20% / +60%` 四档语速）。
+
+选择结果落在 `files/wake_word`，词表写到 `files/model/wake.txt`；服务启动时用
+`WakeWords.apply()` 覆盖 assets 里的默认词表，所以选择在重启后仍然有效。
+候选词表与阈值必须与 `app/src/screen/WakeWords.java` 的 `CHOICES` 一致。
+
+### 手动改词表
+
+`box/model/wake.txt`（默认值，作为 assets 初值）：
 
 ```txt
 d òu b āo :2.5 #0.20 @豆包
-d òu b āo d òu b āo :3.0 #0.20 @豆包豆包
+h uí d ào x iǎo ài :3.0 #0.10 @回到小爱
 ```
 
 `box/model/wake_switch.txt`（判别器，只在主引擎命中后回看历史时用）：
@@ -182,8 +204,12 @@ h uí d ào x iǎo ài qǐ lái :3.0 #0.10 @回到小爱起来
 ```
 
 语法为 sherpa-onnx 官方格式：`声母韵母 :打分 #阈值 @别名`。
-**改词表前请先看 [docs/TOGGLE_DEPLOY.md](docs/TOGGLE_DEPLOY.md) 的实测结论**——
-同前缀的变体词会挤占 `max_active_paths=8` 的 beam 导致召回下降，而音素完全不同的词可以安全共存。
+
+**两条硬约束**（改词表前务必看 [docs/TOGGLE_DEPLOY.md](docs/TOGGLE_DEPLOY.md)）：
+
+1. 词表是**拼音单元**，`tokens.txt` 只有 224 个声母/带调韵母、零汉字。一个词能否用，取决于每个音节能否落到已有单元上（例如轻声的 `ao` 不存在，所以轻声变体无法表达）。用 `sherpa_onnx.text2token(word, tokens=..., tokens_type='ppinyin')` 先验证。
+2. 一次只挂**一个**主词。实测 6 个候选词同时挂载时，「豆包豆包」「豆包同学」掉到 **0/4** —— 它们与「豆包」共享 `d òu b āo` 前缀，互相抢 `max_active_paths=8` 的 beam。切换词「回到小爱」音素不同，可以共存（主词召回不受影响）。
+
 
 ---
 

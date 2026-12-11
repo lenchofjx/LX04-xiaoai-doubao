@@ -21,6 +21,7 @@ Run: python tools/kws_candidate_test.py
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 from pathlib import Path
 
@@ -35,9 +36,19 @@ import kws_speedtest as base
 import kws_robusttest as rb
 
 ROOT = Path(__file__).resolve().parent.parent
-MODEL = ROOT / "vendor/kws-extract/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01-mobile"
-TMP = ROOT.parent / "tools/tmp/kws_cand"
+# Model dir is NOT in the repo (vendor/ is gitignored: ~100 MB of ONNX). Point
+# KWS_MODEL at an existing extract, or run this from the workspace where
+# vendor/kws-extract/... lives.
+MODEL = Path(os.environ.get(
+    "KWS_MODEL",
+    ROOT / "vendor/kws-extract/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01-mobile",
+))
+TMP = Path(os.environ.get("KWS_TMP", ROOT.parent / "tools/tmp/kws_cand"))
 TMP.mkdir(parents=True, exist_ok=True)
+
+# kws_speedtest resolves its own model path at import time; override it so a
+# relocated model (KWS_MODEL) is honoured by build_spotter().
+base.MODEL = MODEL
 
 VOICE = "zh-CN-XiaoxiaoNeural"
 

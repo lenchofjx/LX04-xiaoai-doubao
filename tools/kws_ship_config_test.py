@@ -24,6 +24,7 @@ Run: python run/kws_ship_config_test.py
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 from pathlib import Path
 
@@ -33,6 +34,11 @@ import numpy as np
 
 import kws_speedtest as base
 import kws_switchword_test as sw
+
+# The model is not shipped in the repo (vendor/ is gitignored). KWS_MODEL
+# relocates it; otherwise the default under vendor/kws-extract/... is used.
+if os.environ.get("KWS_MODEL"):
+    base.MODEL = Path(os.environ["KWS_MODEL"])
 
 TMP = base.TMP
 TMP.mkdir(parents=True, exist_ok=True)

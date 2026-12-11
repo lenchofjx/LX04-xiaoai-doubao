@@ -20,6 +20,8 @@ public final class VoiceService extends Service {
     public static final String ACTION_PAUSE="local.lx04.doubao.screen.action.PAUSE";
     /** 重新占用麦克风，模型已在内存，只重建 AudioRecord */
     public static final String ACTION_RESUME="local.lx04.doubao.screen.action.RESUME";
+    /** 【2026-12-11】界面切换唤醒词：重写词表并请求引擎重建 */
+    public static final String ACTION_SET_WAKE_WORD="local.lx04.doubao.screen.action.SET_WAKE_WORD";
     private volatile boolean running;
     private PowerManager.WakeLock wakeLock;
     private static void setPaused(boolean value) {
@@ -34,7 +36,7 @@ public final class VoiceService extends Service {
         manager.createNotificationChannel(new NotificationChannel("voice","豆包本地唤醒",NotificationManager.IMPORTANCE_LOW));
         PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,ConversationActivity.class),PendingIntent.FLAG_UPDATE_CURRENT);
         startForeground(100,new Notification.Builder(this,"voice").setContentTitle("豆包已就绪")
-            .setContentText("本地等待唤醒 · 豆包（可说「回到小爱」切换）").setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentText("本地等待唤醒 · "+WakeWords.byId(WakeWords.currentId(getFilesDir())).label+"（可说「回到小爱」切换）").setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(open).setOngoing(true).build());
         wakeLock=((PowerManager)getSystemService(POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"doubao:local-wake");
         wakeLock.acquire();
@@ -52,6 +54,13 @@ public final class VoiceService extends Service {
                         }
                         if(!temporary.renameTo(target))throw new IllegalStateException("Model extraction failed");
                     }
+                    // 【2026-12-11 唤醒词可配置】把用户选的唤醒词写进主词表。
+                    // assets 里的 wake.txt 是默认值（豆包），上面那轮拷贝只在文件
+                    // 不存在时才写，所以第一次启动后用户的选择就在这里被保住。
+                    // apply() 每次都重写，保证 assets 更新后词表也跟着更新。
+                    String wakeId=WakeWords.currentId(getFilesDir());
+                    WakeWords.apply(getFilesDir(),wakeId);
+                    try {Class.forName("SessionControl").getField("wakeWordId").set(null,wakeId);}catch(Exception ignored){}
                     File config=new File(getFilesDir(),"service-config.json");
                     if(!config.isFile())throw new IllegalStateException("Service config missing");
                     // 第二个 KWS 用独立目录：主词 wake.txt 一个字节都不动，切换词不会抢 beam。
@@ -80,6 +89,22 @@ public final class VoiceService extends Service {
                 try {Class.forName("WakeEndpoint").getMethod("clearSwitchCooldown").invoke(null);}catch(Exception ignored){}
                 broadcastMode("doubao");
                 Log.i("DoubaoService","RESUME mic acquired");
+            }
+            else if(ACTION_SET_WAKE_WORD.equals(action)) {
+                // 【2026-12-11 唤醒词可配置】界面改了唤醒词：重写词表 + 请求引擎重建。
+                // 引擎重建要 ~5 秒，且必须等麦克风让出（paused）时才做，
+                // 否则重建窗口里新引擎没就绪，用户喊词会漏。
+                String id=intent.getStringExtra("wake_word_id");
+                if(id!=null&&!id.isEmpty()) {
+                    boolean ok=WakeWords.apply(getFilesDir(),id);
+                    if(ok) {
+                        try {Class.forName("SessionControl").getField("wakeWordId").set(null,id);}catch(Exception ignored){}
+                        try {Class.forName("SessionControl").getField("reloadRequested").setBoolean(null,true);}catch(Exception ignored){}
+                        Log.i("DoubaoService","WAKE_WORD_SET "+id);
+                    } else {
+                        Log.e("DoubaoService","WAKE_WORD_FAILED "+id);
+                    }
+                }
             }
         }
         return START_STICKY;
