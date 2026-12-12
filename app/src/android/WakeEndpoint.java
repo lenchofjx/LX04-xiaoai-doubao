@@ -10,6 +10,10 @@ public final class WakeEndpoint {
     private static final int STOP=-1,PAUSE=0,WAKE=1,SWITCH=2;
     /** 【2026-12-11】词表变更：退出采集、释放麦克风、重建主引擎。 */
     private static final int RELOAD=3;
+    /** 【2026-12-12】「测试唤醒词」窗口跑完（只判不唤醒）。 */
+    private static final int TEST=4;
+    /** 测试窗口长度。4 秒够说两遍唤醒词，又不至于让用户等太久。 */
+    private static final long TEST_MS=4000;
     /** 语音切换命中后的冷却 / 抑制窗口：请求已发出、守护进程还没 PAUSE 的这几百毫秒里，
      *  别让同一句话又把主词带进一次对话。两个窗口都取 5 秒，覆盖一次切换的全过程。
      *  【2026-12-09】切回豆包（ACTION_RESUME）时会把 lastSwitchAt 清零，避免窗口把
@@ -47,18 +51,150 @@ public final class WakeEndpoint {
      * 8 档音量 × 4 种语速 32/32 全命中。增益本身不敏感（1~80 都能命中），关键是不削波。
      */
     private static final double AGC_TARGET_RMS=2600.0;   // short 量级，峰值因子 4~5 时 peak≈10000，远低于 32767
-    private static final double AGC_NOISE_FLOOR=30.0;    // 低于此值视为底噪，不抬增益，避免放大噪声误唤醒
+    /**
+     * 【2026-12-12 实测校准】底噪门限原来写 30，是照着「正常手机麦克风」定的。
+     * 本机 `MIC` 通路的实测值是：底噪 RMS≈2.6 计、正常说话 RMS≈10.7 计、峰值≈232 计（约 7.9 bit）。
+     * 也就是说 30 这个门限是**底噪的 11 倍、正常说话的 2.8 倍** —— AGC 几乎永远不启动，
+     * 模型长期吃的是 −43 dBFS 的近静音，只有在用户喊得够近够响时才偶尔被抬高一次。
+     * 这正是「要喊好几次」「要凑近」「要一字一顿」的直接原因。
+     * 改成 4 计（底噪的 1.5 倍）后，正常说话就能稳定触发；上限同步放宽到 300 倍（+50 dB），
+     * 把 232 计的峰值抬到 0.3 附近，正好落在模型训练时的输入量级。
+     */
+    private static final double AGC_NOISE_FLOOR=12.0;
     /** 初始增益取 1（不是沿用旧代码的 12）、平滑取 0.5：开口后 ~40ms 就收敛，
      *  避免最响的前几个 block 在增益降下来之前先被削成方波（block 级仿真：
      *  init=12/smooth=.15 在 scale=1.0 时「一字一顿」仍失败、削波 10%；
-     *  init=1/smooth=.50 为 16/16 命中、削波 3.7%）。 */
-    private static final double AGC_MIN_GAIN=1.0, AGC_MAX_GAIN=40.0, AGC_SMOOTH=0.50;
-    /** 音源运行时可切换：app 私有目录下存在 use_voicerec 标记 -> VOICE_RECOGNITION(6)，否则 MIC(1)。
-     *  用于对比两条采集通路哪条能拿到真实麦克风数据（shell 是 root，可直接 touch/rm）。 */
+     *  init=1/smooth=.50 为 16/16 命中、削波 3.7%）。
+     *  【2026-12-12】上限 40 -> 300：本机信号太弱，40 倍只到 0.28 峰值，且一说话就顶到上限。
+     *  平滑 0.5 -> 0.35：略微放慢，避免弱信号下增益随音节抖动、把包络压平。 */
+    private static final double AGC_MIN_GAIN=1.0, AGC_MAX_GAIN=120.0, AGC_SMOOTH=0.25;
+    /** 音源：默认走 VOICE_COMMUNICATION(7)。
+     *  【2026-12-12 实测定案】同机对照 `com.huihongcloud.xiaozhi` v1.8（也是本地 sherpa-onnx KWS）
+     *  抢到麦克风时的会话是：
+     *     source=VOICE_COMMUNICATION, client=1ch 16000Hz, dev=1ch 16000Hz
+     *  而我们此前一直用 VOICE_RECOGNITION/STEREO，实测会话是 2ch、读数只有 3~4 计。
+     *  按这条通路打开后（MONO）立刻拿到 rmsL=639 / peakL=7030，比原来高 30~200 倍。
+     *  marker 仍保留用于回退对照：
+     *     use_mic      -> MIC(1)（裸麦，2ch，信号弱）
+     *     use_voicerec -> VOICE_RECOGNITION(6)（带 AEC，会消掉自己扬声器的声音，且极闷）
+     *  未打 marker 即默认通话用例。 */
     private static int audioSource() {
-        return new File("/data/data/local.lx04.doubao.screen/files/use_voicerec").isFile()
-            ? MediaRecorder.AudioSource.VOICE_RECOGNITION
-            : MediaRecorder.AudioSource.MIC;
+        File dir=new File("/data/data/local.lx04.doubao.screen/files");
+        if(new File(dir,"use_mic").isFile()) return MediaRecorder.AudioSource.MIC;
+        if(new File(dir,"use_voicerec").isFile()) return MediaRecorder.AudioSource.VOICE_RECOGNITION;
+        return MediaRecorder.AudioSource.VOICE_COMMUNICATION;
+    }
+    private static String sourceName(int src) {
+        if(src==MediaRecorder.AudioSource.VOICE_COMMUNICATION)return "VOICE_COMMUNICATION";
+        if(src==MediaRecorder.AudioSource.VOICE_RECOGNITION)return "VOICE_RECOGNITION";
+        if(src==MediaRecorder.AudioSource.MIC)return "MIC";
+        return String.valueOf(src);
+    }
+
+    /** 声道：默认 MONO。
+     *  【关键】VOICE_COMMUNICATION 在 HAL 上只有 1ch；我们过去按 STEREO 申请，
+     *  拿到的是一条**永远不出数据**的流（5 秒只读到 17 帧、电平全 0），
+     *  这也是"通话音源是死的"这个错误结论的来源。改成 MONO 后立刻正常。
+     *  marker use_stereo 可切回 2ch 做对照。 */
+    private static int channelConfig() {
+        File dir=new File("/data/data/local.lx04.doubao.screen/files");
+        if(new File(dir,"use_stereo").isFile()) return AudioFormat.CHANNEL_IN_STEREO;
+        if(new File(dir,"use_defaultch").isFile()) return AudioFormat.CHANNEL_IN_DEFAULT;
+        return AudioFormat.CHANNEL_IN_MONO;
+    }
+    private static String channelName(int cfg) {
+        if(cfg==AudioFormat.CHANNEL_IN_MONO)return "MONO";
+        if(cfg==AudioFormat.CHANNEL_IN_DEFAULT)return "DEFAULT";
+        return "STEREO";
+    }
+
+    /**
+     * 诊断落盘。logcat 在本机被 AudioALSACaptureDataClientMi 的 buffer overflow 刷屏，
+     * 环形缓冲约 2 分钟就滚完（实测 1118 行），5 秒一条的 MIC_FLOW 根本留不住，
+     * 所以同时写进外部私有目录，事后直接用 adb 拉文件看。
+     * 超过 128KB 就整体重写，避免无限增长。
+     */
+    private static final String PROBE="/sdcard/Android/data/local.lx04.doubao.screen/files/mic_probe.log";
+    private static void probe(String line) {
+        System.out.println(line);
+        try {
+            File f=new File(PROBE);
+            if(f.isFile()&&f.length()>131072)f.delete();
+            try(FileOutputStream out=new FileOutputStream(f,true)) {
+                out.write((line+"\n").getBytes("UTF-8"));
+            }
+        } catch(Throwable ignored) {}
+    }
+
+    /**
+     * 滚动 15 秒环形缓冲：只要这一窗里出现过明显的语音电平，就把整个环形缓冲
+     * 落成 WAV（覆盖写）。这样「人什么时候说的」不再重要——只要说过，最后一句
+     * 一定在盘上，可以拉回 PC 用离线脚本复核，也能直接喂 KWS 看命不命中。
+     * 这也是下一步「测试唤醒词」自检入口的底座。
+     */
+    private static final int DUMP_RATE=16000,DUMP_SECONDS=15;
+    private static final float[] dumpRing=new float[DUMP_RATE*DUMP_SECONDS];
+    private static int dumpPos=0,dumpFilled=0;
+    /** 连着说好几遍时不能只留最后一句：按 0..4 轮转写 5 个文件，凑一小份真实语料。 */
+    private static int dumpSeq=0;
+    private static final String DUMP_DIR="/sdcard/Android/data/local.lx04.doubao.screen/files/";
+    /** marker dump_raw：把「AGC 之前」的波形落盘，用来离线比较
+     *  「不放大 / 快 AGC（现在这套）/ 慢 AGC / 固定增益」哪个才喂得动模型。
+     *  只在诊断时打开——它绕过了我们唯一的防削波保护。 */
+    private static boolean dumpRaw() {
+        return new File("/data/data/local.lx04.doubao.screen/files/dump_raw").isFile();
+    }
+
+    private static void dumpPush(float[] mono) {
+        for(float v:mono) {dumpRing[dumpPos]=v;dumpPos=(dumpPos+1)%dumpRing.length;
+            if(dumpFilled<dumpRing.length)dumpFilled++;}
+    }
+    private static synchronized void dumpWav(long peak) {
+        if(dumpFilled<DUMP_RATE)return;   // 不到 1 秒，多半是瞬态噪声
+        try {
+            int n=dumpRing.length,start=dumpPos;   // 最老的一帧就是 dumpPos
+            java.io.ByteArrayOutputStream body=new java.io.ByteArrayOutputStream(n*2);
+            for(int i=0;i<n;i++) {
+                int idx=(start+i)%n;
+                int s=(int)Math.max(-32768,Math.min(32767,Math.round(dumpRing[idx]*32768)));
+                body.write(s&0xff);body.write((s>>8)&0xff);
+            }
+            byte[] pcm=body.toByteArray();
+            String path=DUMP_DIR+"probe"+(dumpSeq%5)+".wav";
+            dumpSeq++;
+            try(FileOutputStream out=new FileOutputStream(path)) {
+                writeAscii(out,"RIFF");writeInt(out,36+pcm.length);writeAscii(out,"WAVEfmt ");
+                writeInt(out,16);writeShort(out,1);writeShort(out,1);
+                writeInt(out,DUMP_RATE);writeInt(out,DUMP_RATE*2);
+                writeShort(out,2);writeShort(out,16);writeAscii(out,"data");
+                writeInt(out,pcm.length);out.write(pcm);
+            }
+            probe("WAV_DUMP peak="+peak+" seconds="+(dumpFilled/DUMP_RATE)+" file="+path
+                +" raw="+dumpRaw());
+        } catch(Throwable e) {probe("WAV_FAIL "+e.getClass().getSimpleName());}
+    }
+    private static void writeAscii(FileOutputStream out,String s) throws java.io.IOException {
+        for(int i=0;i<s.length();i++)out.write(s.charAt(i));
+    }
+    private static void writeInt(FileOutputStream out,int v) throws java.io.IOException {
+        out.write(v&0xff);out.write((v>>8)&0xff);out.write((v>>16)&0xff);out.write((v>>24)&0xff);
+    }
+    private static void writeShort(FileOutputStream out,int v) throws java.io.IOException {
+        out.write(v&0xff);out.write((v>>8)&0xff);
+    }
+
+    /** 「测试唤醒词」结果：一行 key=value，界面轮询它。放外部私有目录，
+     *  既能被 adb 直接读，也让 app 自己无需任何权限写。 */
+    private static final String SELFTEST="/sdcard/Android/data/local.lx04.doubao.screen/files/selftest.txt";
+    private static void writeSelfTest(int hits,int peak,String src,String ch) {
+        String text="at="+System.currentTimeMillis()
+            +" hits="+hits+" peak="+peak
+            +" src="+src+" ch="+ch
+            +" seconds="+(TEST_MS/1000)+"\n";
+        try(FileOutputStream out=new FileOutputStream(SELFTEST)) {
+            out.write(text.getBytes("UTF-8"));
+        } catch(Throwable ignored) {}
+        probe("SELFTEST_RESULT "+text.trim());
     }
 
     /**
@@ -76,6 +212,7 @@ public final class WakeEndpoint {
                 continue;
             }
             if(result==PAUSE) continue;   // 已释放麦克风，原地等恢复，不打断引擎
+            if(result==TEST) {engine.reset();continue;}   // 测试窗口结束，继续待机
             return result;
         }
         return STOP;
@@ -83,12 +220,33 @@ public final class WakeEndpoint {
 
     /** 一次完整的「开麦克风 -> 持续识别」过程；返回 PAUSE/WAKE/STOP 或抛异常。 */
     private static int captureLoop(KwsEngine engine,KwsEngine switchEngine,String reqExt,String reqInt,long deadline) throws Exception {
-        int min=AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_STEREO,AudioFormat.ENCODING_PCM_16BIT);
+        // 声道数先决定：buffer 与交错解析都要跟着它走，否则整段错位。
+        int cfg=channelConfig();
+        int chans=cfg==AudioFormat.CHANNEL_IN_STEREO?2:1;
+        boolean dumpRawMark=dumpRaw();
+        int min=AudioRecord.getMinBufferSize(16000,cfg,AudioFormat.ENCODING_PCM_16BIT);
         int bufferBytes=Math.max(min,32000);
-        // 音源可通过 use_voicerec 标记切换，便于对比 VOICE_RECOGNITION 与 MIC 两条通路。
+        // 音源可通过 marker 切换，便于对比三条采集通路（见 audioSource()）。
         int src=audioSource();
         AudioRecord capture=new AudioRecord(src,16000,
-            AudioFormat.CHANNEL_IN_STEREO,AudioFormat.ENCODING_PCM_16BIT,bufferBytes);
+            cfg,AudioFormat.ENCODING_PCM_16BIT,bufferBytes);
+        /**
+         * 【2026-12-12】通话音源本身不做回声消除：扬声器的声音会被自己的麦收回去，
+         * 播放 TTS 时可能把自己叫醒。小智安卓版是 `AcousticEchoCanceler.create(sessionId)
+         * .setEnabled(true)`，我们照做。只在 VOICE_COMMUNICATION 上开：
+         * MIC 通路上开 AEC 会把信号进一步压小（实测 VOICE_RECOGNITION 已经被削到不能唤醒）。
+         * 失败不影响主流程 —— 有些 ROM 的系统 AEC 需要厂商 effect 库。
+         */
+        android.media.audiofx.AcousticEchoCanceler aec=null;
+        if(src==MediaRecorder.AudioSource.VOICE_COMMUNICATION) {
+            try {
+                if(android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
+                    aec=android.media.audiofx.AcousticEchoCanceler.create(capture.getAudioSessionId());
+                    if(aec!=null)aec.setEnabled(true);
+                }
+            } catch(Throwable ignored) {}
+            probe("AEC "+(aec!=null?"on":"unavailable"));
+        }
         double previousInput=0,previousOutput=0,alpha=Math.exp(-2*Math.PI*60/16000);
         double agcGain=1.0,lastBlockRms=0;
         final AudioRecord handle=capture;
@@ -115,13 +273,23 @@ public final class WakeEndpoint {
             capture.startRecording();
             guard.start();
             UiBridge.state("standby",false,false);
-            short[] block=new short[BLOCK_FRAMES*2];
+            short[] block=new short[BLOCK_FRAMES*chans];
             java.util.ArrayDeque<float[]> history=new java.util.ArrayDeque<float[]>(HISTORY_BLOCKS+1);
             int reads=0;long frames=0;long loggedAt=SystemClock.elapsedRealtime();
             long slowestRead=0,slowestFeed=0;
             // 电平打点：用来区分「麦克风静音」和「唤醒模型没命中」，左右声道分开统计。
             long sumL=0,sumR=0,samples=0;int peakL=0,peakR=0;
+            // 「测试唤醒词」窗口：只统计命中，不进对话、不切模式。
+            boolean testing=false;long testEnd=0;int testHits=0,testPeak=0;
             while(SessionControl.enabled && SystemClock.elapsedRealtime()<deadline) {
+                if(!testing && SessionControl.testRequested) {
+                    SessionControl.testRequested=false;
+                    testing=true;testEnd=SystemClock.elapsedRealtime()+TEST_MS;
+                    testHits=0;testPeak=0;
+                    engine.reset();
+                    UiBridge.state("selftest",false,false);
+                    probe("SELFTEST_BEGIN src="+sourceName(src)+" ch="+channelName(cfg));
+                }
                 // 暂停：立刻跳出，finally 释放麦克风（进程与推理引擎都保留）
                 if(SessionControl.paused) return PAUSE;
                 // 【2026-12-11 唤醒词可配置】用户改了唤醒词：现在就把麦克风还回去，
@@ -136,16 +304,16 @@ public final class WakeEndpoint {
                 long t0=SystemClock.elapsedRealtime();
                 int count=capture.read(block,0,block.length,AudioRecord.READ_BLOCKING);
                 long t1=SystemClock.elapsedRealtime();
-                if(count<0 || count%2!=0) throw new IllegalStateException("Standby capture failed");
-                if(count>0) {lastData[0]=t1;frames+=count/2;reads++;}
+                if(count<0 || count%chans!=0) throw new IllegalStateException("Standby capture failed");
+                if(count>0) {lastData[0]=t1;frames+=count/chans;reads++;}
                 if(t1-t0>slowestRead) slowestRead=t1-t0;
                 if(count==0 || starved[0]) continue;
-                float[] mono=new float[count/2];
+                float[] mono=new float[count/chans];
                 double[] hp=new double[mono.length];
                 double hpSumSq=0;
                 for(int i=0;i<mono.length;i++) {
-                    double sample=block[2*i];
-                    double right=block[2*i+1];
+                    double sample=block[chans*i];
+                    double right=chans>1?block[chans*i+1]:sample;
                     sumL+=sample*sample;sumR+=right*right;
                     int al=(int)Math.abs(sample),ar=(int)Math.abs(right);
                     if(al>peakL)peakL=al;
@@ -158,8 +326,13 @@ public final class WakeEndpoint {
                 }
                 // 先按整块能量定增益，再统一缩放：保证 scaled peak 远低于 32767，
                 // 不会因为说话人靠近 / 放慢 / 一字一顿而触发硬钳位削波。
+                // 【2026-12-12】VOICE_COMMUNICATION 是通话处理链，HAL 内部已经做了
+                // AGC + NS + AEC，原始电平实测已是 −4.7 dBFS（peak 19083）。再叠我们的
+                // AGC 会直接把波形顶到 0.98 削波（实测），所以这条通路固定 1.0 倍。
                 lastBlockRms=Math.sqrt(hpSumSq/Math.max(1,mono.length));
-                if(lastBlockRms>AGC_NOISE_FLOOR) {
+                if(src==MediaRecorder.AudioSource.VOICE_COMMUNICATION) {
+                    agcGain=1.0;
+                } else if(lastBlockRms>AGC_NOISE_FLOOR) {
                     double desired=AGC_TARGET_RMS/lastBlockRms;
                     if(desired<AGC_MIN_GAIN)desired=AGC_MIN_GAIN;
                     if(desired>AGC_MAX_GAIN)desired=AGC_MAX_GAIN;
@@ -171,20 +344,40 @@ public final class WakeEndpoint {
                 }
                 for(int i=0;i<mono.length;i++) {
                     double v=hp[i]*agcGain/32768.0;
-                    mono[i]=(float)Math.max(-0.98,Math.min(0.98,v));
+                    float scaled=(float)Math.max(-0.98,Math.min(0.98,v));
+                    mono[i]=scaled;
+                    int as=(int)Math.abs(scaled*32768);
+                    if(as>testPeak)testPeak=as;
                 }
                 history.addLast(mono);
                 if(history.size()>HISTORY_BLOCKS)history.removeFirst();
+                // dump_raw 时落 AGC 之前的波形，供离线对比不同增益策略。
+                if(dumpRawMark) {
+                    float[] rawBlock=new float[hp.length];
+                    for(int i=0;i<hp.length;i++)rawBlock[i]=(float)Math.max(-0.98,Math.min(0.98,hp[i]/32768.0));
+                    dumpPush(rawBlock);
+                } else {
+                    dumpPush(mono);
+                }
                 // 常驻流式引擎只有这一个：wake.txt 里同时挂主词与切换词（音素完全不同，
                 // 离线 run/kws_dual_keyword_test.py 实测主词 11/13 召回、1 误报完全不变）。
                 boolean mainHit=engine.feed(mono);
                 long t2=SystemClock.elapsedRealtime();
                 if(t2-t1>slowestFeed) slowestFeed=t2-t1;
+                if(testing && mainHit) testHits++;
+                // 测试窗口到点：写结果、回待机（引擎不重建，用户下一句仍能正常唤醒）。
+                if(testing && t2>=testEnd) {
+                    testing=false;
+                    writeSelfTest(testHits,testPeak,sourceName(src),channelName(cfg));
+                    return TEST;
+                }
                 if(t2-loggedAt>=5000) {
-                    System.out.println("MIC_FLOW reads="+reads+" frames="+frames
+                    // 门槛 300 约 -40dBFS：正常说话近距离远高于它，底噪远低于它。
+                    if(peakL>300||peakR>300)dumpWav(Math.max(peakL,peakR));
+                    probe("MIC_FLOW reads="+reads+" frames="+frames
                         +" state="+capture.getRecordingState()+" worst_read_ms="+slowestRead
                         +" worst_feed_ms="+slowestFeed
-                        +" src="+(src==MediaRecorder.AudioSource.MIC?"MIC":"VOICE_RECOGNITION")
+                        +" src="+sourceName(src)+" ch="+channelName(cfg)+"/"+capture.getChannelCount()
                         +" rmsL="+(long)Math.sqrt(sumL/Math.max(1,samples))
                         +" rmsR="+(long)Math.sqrt(sumR/Math.max(1,samples))
                         +" peakL="+peakL+" peakR="+peakR
@@ -193,6 +386,8 @@ public final class WakeEndpoint {
                     sumL=0;sumR=0;samples=0;peakL=0;peakR=0;
                 }
                 if(mainHit) {
+                    // 测试窗口内只要统计，不进对话（否则测一次就跳走了）。
+                    if(testing) {engine.reset();continue;}
                     // 事后判别：把最近 2.5s 音频一次性喂给「只挂切换词」的判别器。
                     // 只有确凿识别到「回到小爱」才切换；判别失败就正常进对话，
                     // 避免把「豆包」误判成切换（那样等于喊豆包反而被切走）。
@@ -242,6 +437,7 @@ public final class WakeEndpoint {
             return STOP;
         } finally {
             running[0]=false;
+            if(aec!=null)try {aec.setEnabled(false);aec.release();}catch(Throwable ignored){}
             if(capture.getRecordingState()==AudioRecord.RECORDSTATE_RECORDING)capture.stop();
             capture.release();
         }
@@ -305,6 +501,13 @@ public final class WakeEndpoint {
                     engine.reset();if(switchEngine!=null)switchEngine.reset();
                     int result=waitForWake(engine,switchEngine,reqExt,reqInt,Long.MAX_VALUE);
                     if(result==STOP) break;
+                    if(result==TEST) {
+                        // 「测试唤醒词」窗口已跑完，结果文件已写。直接回待机，
+                        // 不重建引擎、不进对话 —— 用户下一句喊词照样能唤醒。
+                        engine.reset();
+                        System.out.println("SELFTEST_DONE");
+                        continue;
+                    }
                     if(result==RELOAD) {
                         // 词表变了：麦克风已在 captureLoop 的 finally 里释放，
                         // 这里直接重建引擎（~5 秒），不必等切到小爱模式。

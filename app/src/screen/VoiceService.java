@@ -22,6 +22,8 @@ public final class VoiceService extends Service {
     public static final String ACTION_RESUME="local.lx04.doubao.screen.action.RESUME";
     /** 【2026-12-11】界面切换唤醒词：重写词表并请求引擎重建 */
     public static final String ACTION_SET_WAKE_WORD="local.lx04.doubao.screen.action.SET_WAKE_WORD";
+    /** 【2026-12-12】界面「测试唤醒词」：跑一个 4 秒只判不唤醒的窗口 */
+    public static final String ACTION_TEST_WAKE="local.lx04.doubao.screen.action.TEST_WAKE";
     private volatile boolean running;
     private PowerManager.WakeLock wakeLock;
     private static void setPaused(boolean value) {
@@ -89,6 +91,13 @@ public final class VoiceService extends Service {
                 try {Class.forName("WakeEndpoint").getMethod("clearSwitchCooldown").invoke(null);}catch(Exception ignored){}
                 broadcastMode("doubao");
                 Log.i("DoubaoService","RESUME mic acquired");
+            }
+            else if(ACTION_TEST_WAKE.equals(action)) {
+                // 【2026-12-12】测试唤醒词：只置标志，真正的采集在待机循环里做，
+                // 这样用的是同一条音源、同一套前端、同一个引擎，测出来才等价于真机。
+                try {Class.forName("SessionControl").getField("testRequested").setBoolean(null,true);}
+                catch(Exception ignored){}
+                Log.i("DoubaoService","TEST_WAKE requested");
             }
             else if(ACTION_SET_WAKE_WORD.equals(action)) {
                 // 【2026-12-11 唤醒词可配置】界面改了唤醒词：重写词表 + 请求引擎重建。

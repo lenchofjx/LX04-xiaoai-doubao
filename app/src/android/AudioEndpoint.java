@@ -79,8 +79,16 @@ public final class AudioEndpoint {
         if (captureMin <= 0 || playMin <= 0) throw new IllegalStateException("Audio format unavailable");
         final AudioRecord capture = new AudioRecord(MediaRecorder.AudioSource.MIC,16000,
                 AudioFormat.CHANNEL_IN_STEREO,AudioFormat.ENCODING_PCM_16BIT,Math.max(captureMin,32000));
-        final AudioTrack playback = new AudioTrack(AudioManager.STREAM_MUSIC,24000,
+        // 【2026-12-12 音量】小爱/小智在同样系统音量下明显更响，两个原因叠加：
+        //  1) 下面那段 PCM 一直乘 0.5 —— 等于恒定 −6 dB 数字衰减（当初为了防削波加的）；
+        //  2) 走 STREAM_MUSIC（媒体音量），本机 media 音量档位只有 12/20。
+        // 现在把数字增益提到 0.95（+5.6 dB），并显式 setVolume(1.0)。
+        // 仍然偏小的话，可以 touch 一个 use_voice_call_stream 标记走通话流（音量档位独立）。
+        boolean useCallStream=new java.io.File("/data/data/local.lx04.doubao.screen/files/use_voice_call_stream").isFile();
+        int streamType=useCallStream?android.media.AudioManager.STREAM_VOICE_CALL:AudioManager.STREAM_MUSIC;
+        final AudioTrack playback = new AudioTrack(streamType,24000,
                 AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT,Math.max(playMin,9600),AudioTrack.MODE_STREAM);
+        try {playback.setVolume(1.0f);} catch(Throwable ignored) {}
         final AtomicBoolean running = new AtomicBoolean(true);
         final AtomicBoolean discard = new AtomicBoolean(false);
         final AtomicLong framesWritten = new AtomicLong();
@@ -98,7 +106,7 @@ public final class AudioEndpoint {
                             short[] pcm = new short[bytes.length / 2];
                             for (int i=0;i<pcm.length;i++) {
                                 short value = (short)((bytes[2*i]&255) | ((bytes[2*i+1]&255)<<8));
-                                pcm[i] = (short)(value * 0.5);
+                                pcm[i] = (short)(value * 0.95);
                             }
                             int offset = 0;
                             while (offset < pcm.length && running.get()) {

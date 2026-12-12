@@ -144,6 +144,57 @@ public final class ConversationActivity extends Activity {
         toggleWakePanel();
         refreshWakePanel();
     }
+    /** 「测试唤醒词」：请求服务跑一个只判不唤醒的窗口，之后轮询结果文件。
+     *  为什么不在这里自己开麦克风：待机循环正握着麦克风，且只有这样才用得上
+     *  同一条音源、同一套前端、同一个引擎，测出来的召回才等价于真机。 */
+    private void runWakeSelfTest() {
+        toggleWakePanel();
+        showHint("请说唤醒词 · 4 秒");
+        try {
+            Intent intent=new Intent(this,VoiceService.class);
+            intent.setAction(VoiceService.ACTION_TEST_WAKE);
+            startService(intent);
+        } catch(Throwable e) {
+            showHint("测试请求发送失败");
+            return;
+        }
+        final java.io.File result=new java.io.File(getExternalFilesDir(null),"selftest.txt");
+        final long issued=System.currentTimeMillis();
+        final int[] tries={0};
+        Runnable poll=new Runnable(){public void run() {
+            tries[0]++;
+            try {
+                if(result.isFile()) {
+                    String text=new String(java.nio.file.Files.readAllBytes(result.toPath()),
+                        java.nio.charset.StandardCharsets.UTF_8).trim();
+                    long at=parseLong(field(text,"at"),0);
+                    // 只认本次请求之后写下的结果，避免看到上一次的旧文件。
+                    if(at>=issued-500) {
+                        int hits=(int)parseLong(field(text,"hits"),0);
+                        long peak=parseLong(field(text,"peak"),0);
+                        String tip=hits>0?"识别到了 · 命中 "+hits+" 次"
+                            :(peak<300?"没听到声音 · 峰值 "+peak+"（太远/麦克风没开）"
+                                      :"有声音但没识别到 · 峰值 "+peak);
+                        showHint(tip);
+                        return;
+                    }
+                }
+            } catch(Throwable ignored) {}
+            if(tries[0]<20)handler.postDelayed(this,400);
+        }};
+        handler.postDelayed(poll,600);
+    }
+    private static String field(String text,String key) {
+        for(String part:text.split("\\s+")) {
+            int eq=part.indexOf('=');
+            if(eq>0&&part.substring(0,eq).equals(key))return part.substring(eq+1);
+        }
+        return "0";
+    }
+    private static long parseLong(String v,long fallback) {
+        try {return Long.parseLong(v.trim());} catch(Throwable ignored) {return fallback;}
+    }
+
     /** 把系统桌面拉到前台。
      *  为什么不能只 finish()：实测会退回任务栈下一层（小爱锁屏 / 技能页），不是桌面。
      *  【已知代价】micolauncher 回到前台时会把「上一个前台包」force-stop
@@ -237,6 +288,16 @@ public final class ConversationActivity extends Activity {
         }
         wakePanel.addView(wakeOptions,new LinearLayout.LayoutParams(-1,-2));
 
+        // 【2026-12-12】「测试唤醒词」：跑一个 4 秒只判不唤醒的窗口，把「到底认不认」量化出来。
+        // 用的是待机时同一条音源 / 同一套前端 / 同一个引擎，所以结果等价于真机体验。
+        TextView test=text("  ▷ 测试唤醒词（4 秒，不会跳转）",13,"#8FD6C8");
+        test.setGravity(Gravity.CENTER_VERTICAL);
+        test.setPadding(dp(10),dp(7),dp(10),dp(7));
+        LinearLayout.LayoutParams testParams=new LinearLayout.LayoutParams(-1,-2);
+        testParams.topMargin=dp(6);
+        test.setOnClickListener(v->runWakeSelfTest());
+        wakePanel.addView(test,testParams);
+
         previousBox=new LinearLayout(this);previousBox.setOrientation(LinearLayout.VERTICAL);
         previousBox.setPadding(dp(10),dp(7),dp(10),dp(7));previousBox.setBackground(card("#162131"));
         previousLabel=text("",10,"#8797AC");previousBox.addView(previousLabel);
@@ -317,7 +378,9 @@ public final class ConversationActivity extends Activity {
         setText(previousAssistant,StateReceiver.previousAssistant.isEmpty()?"答：尚未收到回复":"答："+StateReceiver.previousAssistant);
         boolean changed=!renderedTurn.equals(StateReceiver.currentId);
         boolean atBottom=currentBox.getHeight()-scroll.getHeight()-scroll.getScrollY()<dp(25);
-        String emptyUser=(state.equals("standby")||state.equals("connecting"))?"说声「豆包」，开始聊天":"请说新的问题";
+        // 【2026-12-12】提示里的唤醒词必须跟着当前选择走，否则换了词界面还写着「豆包」。
+        String wakeLabel=WakeWords.byId(WakeWords.currentId(getFilesDir())).label;
+        String emptyUser=(state.equals("standby")||state.equals("connecting"))?"说声「"+wakeLabel+"」，开始聊天":"请说新的问题";
         setText(user,StateReceiver.user.isEmpty()?emptyUser:StateReceiver.user);
         setText(assistant,StateReceiver.assistant.isEmpty()?(state.equals("thinking")?"正在组织回答…":"等待这一轮的回复"):StateReceiver.assistant);
         setText(footer,state.equals("stopped")?"服务已停止":"只保留上一轮与当前 · 长回答可滑动");

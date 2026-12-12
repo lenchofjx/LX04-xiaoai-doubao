@@ -13,6 +13,14 @@ public final class SessionControl {
      * 新引擎还没就绪，用户喊词会被漏掉。
      */
     public static volatile boolean reloadRequested=false;
+    /**
+     * 【2026-12-12 测试唤醒词】界面点「测试」后置位。待机采集循环看到它就在
+     * 原来的 kanban 里多跑 4 秒「只判不唤醒」的窗口：同一条音源、同一套前端、
+     * 同一个引擎，只把命中结果写文件而不进对话。这样测出来的召回才有意义——
+     * 离线喂 WAV 用的是另一套读写路径，跟真机不等价。
+     */
+    public static volatile boolean testRequested=false;
+    /** 测试窗口结束时写下的结果，界面轮询这个文件。 */
     static KwsEngine engine;
     /** 供界面读取当前生效的唤醒词 id（只读）。 */
     public static volatile String wakeWordId="doubao";
