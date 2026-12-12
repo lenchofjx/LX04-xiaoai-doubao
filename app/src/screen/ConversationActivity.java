@@ -25,6 +25,8 @@ public final class ConversationActivity extends Activity {
     /** 【2026-12-11】唤醒词选择面板：点顶栏「唤醒词」展开，选中后自动收起。 */
     LinearLayout wakePanel;
     TextView wakePanelTitle;
+    /** 灵敏度五档按钮，选中态要高亮，所以留着引用重建。 */
+    LinearLayout sensitivityRow;
     String renderedTurn="";
     /** 已经在回桌面的路上：翻译成「别再响应第二次切换广播」，否则会重复 finish / 重复跳桌面。 */
     boolean leaving;
@@ -100,7 +102,10 @@ public final class ConversationActivity extends Activity {
     private void refreshWakePanel() {
         if(wakePanel==null||wakePanelTitle==null)return;
         String current=WakeWords.currentId(getFilesDir());
-        wakePanelTitle.setText("选择唤醒词 · 当前："+WakeWords.byId(current).label);
+        int level=WakeWords.currentSensitivity(getFilesDir());
+        wakePanelTitle.setText("选择唤醒词 · 当前："+WakeWords.byId(current).label
+            +" · 灵敏度"+WakeWords.SENSITIVITY_LABELS[level]);
+        buildSensitivityRow();
         // 选项在面板的子容器里（标题占了第 0 个），逐层找带 tag 的 TextView。
         for(int i=0;i<wakePanel.getChildCount();i++) {
             View child=wakePanel.getChildAt(i);
@@ -119,6 +124,45 @@ public final class ConversationActivity extends Activity {
             }
         }
     }
+    /** 重建灵敏度那一行：最左最灵敏、最右最严格，当前档高亮。 */
+    private void buildSensitivityRow() {
+        if(sensitivityRow==null)return;
+        sensitivityRow.removeAllViews();
+        int current=WakeWords.currentSensitivity(getFilesDir());
+        TextView caption=text("灵敏度",12,"#8797AC");
+        LinearLayout.LayoutParams capParams=new LinearLayout.LayoutParams(-2,-2);
+        capParams.rightMargin=dp(8);
+        sensitivityRow.addView(caption,capParams);
+        for(int i=0;i<WakeWords.SENSITIVITY_LABELS.length;i++) {
+            boolean selected=i==current;
+            TextView cell=text(WakeWords.SENSITIVITY_LABELS[i],12,selected?"#83DDC7":"#9FB0C4");
+            cell.setGravity(Gravity.CENTER);
+            cell.setPadding(dp(6),dp(5),dp(6),dp(5));
+            cell.setBackground(card(selected?"#1B3A34":"#1B293D"));
+            final int level=i;
+            cell.setOnClickListener(v->applySensitivity(level));
+            LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(0,-2,1f);
+            params.rightMargin=dp(4);
+            sensitivityRow.addView(cell,params);
+        }
+    }
+
+    /** 应用灵敏度：写文件 + 重写词表，再请求服务重建引擎（模型重载约 2.5 秒）。 */
+    private void applySensitivity(int level) {
+        int current=WakeWords.currentSensitivity(getFilesDir());
+        if(level==current) {showHint("当前已是「"+WakeWords.SENSITIVITY_LABELS[level]+"」");return;}
+        if(!WakeWords.applySensitivity(getFilesDir(),level)) {showHint("灵敏度保存失败");return;}
+        // 复用「换唤醒词」那条重建通路：apply() 已按新灵敏度重写词表，这里只需触发重载。
+        try {
+            Intent intent=new Intent(this,VoiceService.class);
+            intent.setAction(VoiceService.ACTION_SET_WAKE_WORD);
+            intent.putExtra("wake_word_id",WakeWords.currentId(getFilesDir()));
+            startService(intent);
+        } catch(Throwable ignored) {}
+        showHint("灵敏度已改为「"+WakeWords.SENSITIVITY_LABELS[level]+"」· 约 2 秒生效");
+        refreshWakePanel();
+    }
+
     /** 应用新的唤醒词：重写词表 + 请求服务重建引擎。 */
     private void applyWakeWord(String id) {
         WakeWords.Choice choice=WakeWords.byId(id);
@@ -287,6 +331,14 @@ public final class ConversationActivity extends Activity {
             wakeOptions.addView(option,op);
         }
         wakePanel.addView(wakeOptions,new LinearLayout.LayoutParams(-1,-2));
+
+        // 【2026-12-12 灵敏度】五档门槛，点一下即改词表并重建引擎（~2.5 秒）。
+        // 越灵敏越容易唤醒、也越容易误唤醒；感冒/鼻音/离得远时往左调一档通常就够。
+        sensitivityRow=new LinearLayout(this);sensitivityRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams sensParams=new LinearLayout.LayoutParams(-1,-2);
+        sensParams.topMargin=dp(8);
+        wakePanel.addView(sensitivityRow,sensParams);
+        buildSensitivityRow();
 
         // 【2026-12-12】「测试唤醒词」：跑一个 4 秒只判不唤醒的窗口，把「到底认不认」量化出来。
         // 用的是待机时同一条音源 / 同一套前端 / 同一个引擎，所以结果等价于真机体验。

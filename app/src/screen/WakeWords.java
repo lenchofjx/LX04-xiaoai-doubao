@@ -59,7 +59,55 @@ public final class WakeWords {
         }
 
         /** The keyword line as written into wake.txt. */
-        public String line() { return tokens+" "+score+" "+threshold+" @"+label+"\n"; }
+        public String line() { return line(threshold); }
+
+        /** The keyword line with the sensitivity threshold overriding the default. */
+        public String line(String useThreshold) { return tokens+" "+score+" "+useThreshold+" @"+label+"\n"; }
+    }
+
+    /**
+     * 【2026-12-12 灵敏度】用户可调触发门槛。
+     *
+     * `#threshold` 是 sherpa KWS 每行的触发阈值：**越低越容易唤醒、也越容易误唤醒**。
+     * 词表里写死的 0.15 是个折中值，但每个人的嗓音/房间差别太大——感冒、鼻音、
+     * 离得远都会让声学置信度整体下移，这时唯一有效的手柄就是这个阈值。
+     *
+     * 五档，默认第 3 档（0.15）保持与原有行为一致：
+     *   1 最灵敏 0.05 / 2 较灵敏 0.10 / 3 标准 0.15 / 4 较严格 0.22 / 5 最严格 0.30
+     *
+     * 注意：灵敏度只改主词那一行，「回到小爱」固定 0.10 不跟着动——
+     * 否则调灵敏会把切换词也一起放松，喊「豆包」有可能被判成切换。
+     */
+    public static final String[] SENSITIVITY_LABELS={"最灵敏","较灵敏","标准","较严格","最严格"};
+    private static final String[] SENSITIVITY_THRESHOLDS={"#0.05","#0.10","#0.15","#0.22","#0.30"};
+    public static final int DEFAULT_SENSITIVITY=2;
+
+    public static int currentSensitivity(File filesDir) {
+        try {
+            File f=new File(filesDir,"wake_sensitivity");
+            if(!f.isFile())return DEFAULT_SENSITIVITY;
+            java.io.BufferedReader reader=new java.io.BufferedReader(
+                new java.io.InputStreamReader(new java.io.FileInputStream(f),StandardCharsets.UTF_8));
+            String line=reader.readLine();
+            reader.close();
+            if(line==null)return DEFAULT_SENSITIVITY;
+            int level=Integer.parseInt(line.trim());
+            return level>=0&&level<SENSITIVITY_THRESHOLDS.length?level:DEFAULT_SENSITIVITY;
+        } catch(Throwable ignored) { return DEFAULT_SENSITIVITY; }
+    }
+
+    /** Persist the level and rewrite the keyword file with the matching threshold. */
+    public static boolean applySensitivity(File filesDir,int level) {
+        if(level<0||level>=SENSITIVITY_THRESHOLDS.length)return false;
+        try(Writer writer=new OutputStreamWriter(
+                new FileOutputStream(new File(filesDir,"wake_sensitivity")),StandardCharsets.UTF_8)) {
+            writer.write(Integer.toString(level));
+        } catch(Throwable ignored) { return false; }
+        return apply(filesDir,currentId(filesDir));
+    }
+
+    private static String thresholdFor(File filesDir) {
+        return SENSITIVITY_THRESHOLDS[currentSensitivity(filesDir)];
     }
 
     /**
@@ -88,7 +136,9 @@ public final class WakeWords {
         return byId(DEFAULT_ID);
     }
 
-    /** The full keyword file content for a given choice. */
+    /** The full keyword file content for a given choice (kept for callers that
+     *  only need the shape; the runtime file is written by apply(), which also
+     *  applies the user's sensitivity). */
     public static String keywordsFor(String id) {
         return byId(id).line()+SWITCH_LINE;
     }
@@ -133,6 +183,9 @@ public final class WakeWords {
      */
     public static boolean apply(File filesDir,String id) {
         Choice choice=byId(id);
+        String useThreshold=thresholdFor(filesDir);
+        System.out.println("WAKE_APPLY id="+choice.id+" sensitivity="+currentSensitivity(filesDir)
+            +" threshold="+useThreshold+" dir="+filesDir.getAbsolutePath());
         try {
             File model=new File(filesDir,"model");
             model.mkdirs();
@@ -140,7 +193,8 @@ public final class WakeWords {
             File temporary=new File(model,"wake.txt.tmp");
             try(Writer writer=new OutputStreamWriter(
                     new FileOutputStream(temporary),StandardCharsets.UTF_8)) {
-                writer.write(keywordsFor(choice.id));
+                // 主词的阈值跟着灵敏度走；切换词固定 0.10（见 SENSITIVITY_* 注释）。
+                writer.write(choice.line(thresholdFor(filesDir))+SWITCH_LINE);
             }
             if(target.exists()&&!target.delete())return false;
             if(!temporary.renameTo(target))return false;
