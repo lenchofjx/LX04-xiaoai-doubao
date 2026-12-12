@@ -59,11 +59,15 @@ public final class AudioEndpoint {
         if ((seconds != 0 && (seconds < 10 || seconds > 120)) || !(address.isSiteLocalAddress() || address.isLoopbackAddress()))
             throw new IllegalArgumentException("Finite private-network session required");
         PcmPlayer.context();
+        // 【2026-12-12 延迟打点】唤醒到出声之间这一段（建连 → hello → 服务端 ready）
+        // 是最可能吃掉 1~2 秒的地方，量出来才好优化。
+        long tConn=android.os.SystemClock.elapsedRealtime();
         final Socket socket = new Socket(); socket.setTcpNoDelay(true);
         final DataInputStream in;
         final DataOutputStream out;
         try {
         socket.connect(new InetSocketAddress(cfg.getString("host"), cfg.getInt("port")), 5000);
+        long tTcp=android.os.SystemClock.elapsedRealtime();
         socket.setSoTimeout(15000);
         in = new DataInputStream(socket.getInputStream());
         out = new DataOutputStream(socket.getOutputStream());
@@ -72,6 +76,9 @@ public final class AudioEndpoint {
         send(out, 0, hello.toString().getBytes(StandardCharsets.UTF_8));
         if (in.readUnsignedByte() != 3 || !"ready".equals(new JSONObject(new String(body(in), StandardCharsets.UTF_8)).getString("type")))
             throw new IllegalStateException("Relay did not become ready");
+        android.util.Log.i("DoubaoLatency","CONNECT tcp_ms="+(tTcp-tConn)
+            +" ready_ms="+(android.os.SystemClock.elapsedRealtime()-tTcp)
+            +" total_ms="+(android.os.SystemClock.elapsedRealtime()-tConn));
         } catch(Exception e) {socket.close();throw e;}
         socket.setSoTimeout(seconds==0?45000:(seconds + 20) * 1000);
         int captureMin = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT);

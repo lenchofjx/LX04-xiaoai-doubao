@@ -56,6 +56,36 @@ extern "C" JNIEXPORT jboolean JNICALL Java_KwsEngine_accept(JNIEnv *env,jclass,j
   return hit;
 }
 
+/**
+ * Same decode, but returns WHICH keyword fired (the `@label` from wake.txt).
+ *
+ * Why this exists: with a single spotter holding both the wake word and the
+ * "回到小爱" switch word, the boolean API cannot tell them apart, so the Java
+ * side used to replay the last 2.5 s of audio through a second spotter to
+ * decide. Measured on device that replay cost 2953 ms out of a ~3.4 s wake
+ * latency. sherpa already reports the matched keyword, we just never surfaced
+ * it. Returns an empty string when nothing fired.
+ */
+extern "C" JNIEXPORT jstring JNICALL Java_KwsEngine_acceptKeyword(JNIEnv *env,jclass,jlong handle,jfloatArray samples) {
+  Engine *engine=reinterpret_cast<Engine *>(handle);
+  jsize count=env->GetArrayLength(samples);
+  std::vector<float> pcm(count);
+  env->GetFloatArrayRegion(samples,0,count,pcm.data());
+  SherpaOnnxOnlineStreamAcceptWaveform(engine->stream,16000,pcm.data(),count);
+  std::string matched;
+  while (SherpaOnnxIsKeywordStreamReady(engine->spotter,engine->stream)) {
+    SherpaOnnxDecodeKeywordStream(engine->spotter,engine->stream);
+    const auto *result=SherpaOnnxGetKeywordResult(engine->spotter,engine->stream);
+    if (result && result->keyword && result->keyword[0]) matched = result->keyword;
+    if (result) SherpaOnnxDestroyKeywordResult(result);
+    if (!matched.empty()) { SherpaOnnxResetKeywordStream(engine->spotter,engine->stream); break; }
+  }
+  // 没命中时返回 null，而不是空串：这个函数每 20ms 调一次，
+  // 每次都 NewStringUTF 会在 1GB 的机器上持续制造小对象，实测 worst_feed 从 130ms 涨到 400ms。
+  if (matched.empty()) return nullptr;
+  return env->NewStringUTF(matched.c_str());
+}
+
 extern "C" JNIEXPORT void JNICALL Java_KwsEngine_reset(JNIEnv *,jclass,jlong handle) {
   Engine *engine=reinterpret_cast<Engine *>(handle);
   // Recreate stream so feature history from a previous conversation cannot trigger.

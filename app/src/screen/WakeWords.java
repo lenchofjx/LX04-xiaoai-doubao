@@ -69,11 +69,12 @@ public final class WakeWords {
     public static final String SWITCH_LINE="h uí d ào x iǎo ài :3.0 #0.10 @回到小爱\n";
 
     public static final Choice[] CHOICES={
-        new Choice("doubao","豆包","d òu b āo",":2.5","#0.20"),
+        // 【2026-12-12】用户定稿：第一位由两字「豆包」改为「你好豆包」，并去掉
+        // 「你好小豆」「小豆小豆」。id 仍保留 "doubao" —— 它在 files/wake_word 里
+        // 记录着用户当前的选择，改 id 会让所有已保存的选择失效、静默回落到默认。
+        new Choice("doubao","你好豆包","n ǐ h ǎo d òu b āo",":3.0","#0.15"),
         new Choice("doubaodoubao","豆包豆包","d òu b āo d òu b āo",":3.0","#0.15"),
-        new Choice("nihaoxiaodou","你好小豆","n ǐ h ǎo x iǎo d òu",":3.0","#0.15"),
         new Choice("doubaotongxue","豆包同学","d òu b āo t óng x ué",":3.0","#0.15"),
-        new Choice("xiaodouxiaodou","小豆小豆","x iǎo d òu x iǎo d òu",":3.0","#0.15"),
         new Choice("xiaodoutongxue","小豆同学","x iǎo d òu t óng x ué",":3.0","#0.15"),
     };
 

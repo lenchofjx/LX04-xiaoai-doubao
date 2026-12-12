@@ -33,10 +33,13 @@ public final class WakeEndpoint {
      * worst_feed_ms 从 150ms 推到 600ms、每 5 秒丢 20~35% 音频帧。
      */
     private static final int HISTORY_BLOCKS=125;
-    /** 判别第二遍跳过历史开头多少块（25×20ms=0.5s）。结束对话后立刻说话时，
-     *  历史开头常是上一轮 TTS 的尾音，离线实测会把「一字一顿慢说」挤掉；
-     *  从更靠近命中点的位置重放一次能救回，且不会引入误报（负样本本来就不命中）。 */
-    private static final int SWITCH_SKIP_BLOCKS=25;
+    /**
+     * 历史窗口仍在用（切换词、dumpWav 都要），但「回放判别」已经不需要了：
+     * 命中结果里直接带关键词（KwsEngine.feedKeyword），判别器引擎已删除。
+     *
+     * 留档：旧实现命中后要回放 125 块 × 2 遍 = 250 次 feed，真机实测 **2953ms**，
+     * 而建连+等 relay ready 只有 438ms —— 用户感知的「唤醒后两秒才响应」几乎全在这里。
+     */
     /** 麦克风静默超过这个时长就认为 HAL 卡死，强制重建 AudioRecord。 */
     private static final long STARVE_MS=3000;
     /**
@@ -200,11 +203,11 @@ public final class WakeEndpoint {
     /**
      * 外层：暂停只是「放掉麦克风」，恢复时重建 AudioRecord，engine 全程不重置。
      */
-    private static int waitForWake(KwsEngine engine,KwsEngine switchEngine,String reqExt,String reqInt,long deadline) throws Exception {
+    private static int waitForWake(KwsEngine engine,String reqExt,String reqInt,long deadline) throws Exception {
         while(SessionControl.enabled) {
             if(SessionControl.paused) {SystemClock.sleep(100);continue;}
             int result;
-            try {result=captureLoop(engine,switchEngine,reqExt,reqInt,deadline);}
+            try {result=captureLoop(engine,reqExt,reqInt,deadline);}
             catch(Throwable e) {
                 // 麦克风暂时不可用：短退避后只重建 AudioRecord，模型常驻内存不重载。
                 System.out.println("STANDBY_RETRY "+e.getClass().getSimpleName());
@@ -219,7 +222,7 @@ public final class WakeEndpoint {
     }
 
     /** 一次完整的「开麦克风 -> 持续识别」过程；返回 PAUSE/WAKE/STOP 或抛异常。 */
-    private static int captureLoop(KwsEngine engine,KwsEngine switchEngine,String reqExt,String reqInt,long deadline) throws Exception {
+    private static int captureLoop(KwsEngine engine,String reqExt,String reqInt,long deadline) throws Exception {
         // 声道数先决定：buffer 与交错解析都要跟着它走，否则整段错位。
         int cfg=channelConfig();
         int chans=cfg==AudioFormat.CHANNEL_IN_STEREO?2:1;
@@ -361,7 +364,10 @@ public final class WakeEndpoint {
                 }
                 // 常驻流式引擎只有这一个：wake.txt 里同时挂主词与切换词（音素完全不同，
                 // 离线 run/kws_dual_keyword_test.py 实测主词 11/13 召回、1 误报完全不变）。
-                boolean mainHit=engine.feed(mono);
+                // 【2026-12-12】改取「命中哪个词」而不是布尔值：有了关键词就无需
+                // 事后回放判别（那一步实测吃掉 2953ms）。
+                String hitWord=engine.feedKeyword(mono);
+                boolean mainHit=!hitWord.isEmpty();
                 long t2=SystemClock.elapsedRealtime();
                 if(t2-t1>slowestFeed) slowestFeed=t2-t1;
                 if(testing && mainHit) testHits++;
@@ -388,30 +394,13 @@ public final class WakeEndpoint {
                 if(mainHit) {
                     // 测试窗口内只要统计，不进对话（否则测一次就跳走了）。
                     if(testing) {engine.reset();continue;}
-                    // 事后判别：把最近 2.5s 音频一次性喂给「只挂切换词」的判别器。
-                    // 只有确凿识别到「回到小爱」才切换；判别失败就正常进对话，
-                    // 避免把「豆包」误判成切换（那样等于喊豆包反而被切走）。
-                    boolean isSwitch=false;int passes=0;
-                    if(switchEngine!=null) {
-                        // 第一遍：完整历史。
-                        switchEngine.reset();passes=1;
-                        for(float[] past:history) {
-                            if(switchEngine.feed(past)) {isSwitch=true;break;}
-                        }
-                        // 第二遍：跳过开头 0.5s（通常是上一轮回答的 TTS 尾音）。
-                        // 离线 run/kws_discriminator_test.py：带 TTS 尾音前缀时，
-                        // 完整回放会从 7/7 掉到 6/7；重放靠后的音频能把这类漏判救回。
-                        if(!isSwitch && history.size()>SWITCH_SKIP_BLOCKS+20) {
-                            switchEngine.reset();passes=2;
-                            int idx=0;
-                            for(float[] past:history) {
-                                if(idx++<SWITCH_SKIP_BLOCKS)continue;
-                                if(switchEngine.feed(past)) {isSwitch=true;break;}
-                            }
-                        }
-                    }
-                    System.out.println("WAKE_DISCRIM switch="+isSwitch+" blocks="+history.size()+" passes="+passes);
+                    long tHit=SystemClock.elapsedRealtime();
+                    // 【2026-12-12】判别器回放已去掉：命中结果里直接带着是哪个词。
+                    // 旧实现（125 块 × 2 遍回放）真机实测 2953ms，现在这一段是 0ms。
+                    boolean isSwitch=isSwitchWord(hitWord);
                     long now=SystemClock.elapsedRealtime();
+                    probe("WAKE_DECIDE word="+hitWord+" switch="+isSwitch
+                        +" cost_ms="+(now-tHit));
                     if(isSwitch && now-lastSwitchAt>SWITCH_COOLDOWN_MS) {
                         lastSwitchAt=now;
                         engine.reset();
@@ -431,6 +420,7 @@ public final class WakeEndpoint {
                         // 切换请求刚发出、守护进程还没 PAUSE，别再被同一句话带进对话。
                         engine.reset();continue;
                     }
+                    probe("WAKE_GATE total_ms="+(SystemClock.elapsedRealtime()-tHit)+" -> session");
                     UiBridge.state("connecting",true,true);return WAKE;
                 }
             }
@@ -441,6 +431,13 @@ public final class WakeEndpoint {
             if(capture.getRecordingState()==AudioRecord.RECORDSTATE_RECORDING)capture.stop();
             capture.release();
         }
+    }
+
+    /** 命中的关键词是否属于「切回小爱」那一族。
+     *  词表里 `@` 后面的标签就是判据：包含「小爱」即视为切换词，涵盖
+     *  「回到小爱 / 回到小爱松 / 回小爱 / 切到小爱」这些别名。 */
+    private static boolean isSwitchWord(String keyword) {
+        return keyword!=null && keyword.contains("小爱");
     }
 
     /** 把一个「目标模式」写进请求文件。两条路径都写：/sdcard 外部私有目录（守护进程好读）
@@ -464,11 +461,10 @@ public final class WakeEndpoint {
         // onStartCommand 已经把 paused 置 true。若在此覆盖成 false，预热进程会立刻抢麦把小爱顶聋。
         PcmPlayer.context();SessionControl.enabled=true;
         UiBridge.state("standby",false,true);
-        // 判别引擎单独创建：它加载失败只损失「语音切换」，绝不能拖垮主唤醒。
-        // 它不参与流式 feed，只在主引擎命中后回看历史音频做一次判别（见 HISTORY_BLOCKS）。
-        KwsEngine switchEngine=null;
-        try {switchEngine=new KwsEngine(switchModel);System.out.println("SWITCH_KWS_READY");}
-        catch(Throwable e) {System.out.println("SWITCH_KWS_DISABLED "+e.getClass().getSimpleName());}
+        // 【2026-12-12】判别引擎已删除：主 spotter 现在直接返回「命中哪个词」，
+        // 不再需要第二个模型回放历史。省掉一份 3.3M 模型 + 一个 onnxruntime session
+        // （本机只有 1GB RAM），也省掉唤醒时 2953ms 的回放。
+        // 参数 switchModel 保留在签名里，避免与 VoiceService 的反射调用不一致。
         try {
             // 【2026-12-11 唤醒词可配置】主引擎改成「可重建」结构：
             // 词表改了之后需要重新创建 spotter（keywords_file 在 create() 时固化，
@@ -481,7 +477,7 @@ public final class WakeEndpoint {
                 KwsEngine engine=new KwsEngine(model);
                 // 模型加载完成才打这一行：切回豆包快不快，全看它结束得早不早。
                 System.out.println("KWS_READY load_ms="+(SystemClock.elapsedRealtime()-t0)
-                    +" paused="+SessionControl.paused+" discrim="+(switchEngine!=null?"on":"off")
+                    +" paused="+SessionControl.paused
                     +" wake_word="+SessionControl.wakeWordId);
                 SessionControl.engine=engine;
                 boolean wasPaused=false;
@@ -498,8 +494,8 @@ public final class WakeEndpoint {
                     // 守护进程 RESUME（按键/按钮切回豆包）后立刻清掉切换冷却，
                     // 否则 5 秒抑制窗口会把切回来后的第一句「豆包」也吞掉。
                     if(wasPaused) {lastSwitchAt=-100000L;wasPaused=false;}
-                    engine.reset();if(switchEngine!=null)switchEngine.reset();
-                    int result=waitForWake(engine,switchEngine,reqExt,reqInt,Long.MAX_VALUE);
+                    engine.reset();
+                    int result=waitForWake(engine,reqExt,reqInt,Long.MAX_VALUE);
                     if(result==STOP) break;
                     if(result==TEST) {
                         // 「测试唤醒词」窗口已跑完，结果文件已写。直接回待机，
@@ -541,7 +537,6 @@ public final class WakeEndpoint {
                 SystemClock.sleep(200);
             }
         } finally {
-            if(switchEngine!=null)try {switchEngine.close();}catch(Exception ignored){}
             SessionControl.engine=null;
         }
     }

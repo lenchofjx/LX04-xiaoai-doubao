@@ -49,7 +49,7 @@ def main():
     #   切换词 7/7、误报 0/17。六词同挂会让「豆包豆包」「豆包同学」掉到 0/4
     #   （与「豆包」共享 d òu b āo 前缀、互相抢 beam），所以一次只挂一个候选词。
     (model/'wake.txt').write_text(
-        'd òu b āo :2.5 #0.20 @豆包\n'
+        'n ǐ h ǎo d òu b āo :3.0 #0.15 @你好豆包\n'
         'h uí d ào x iǎo ài :3.0 #0.10 @回到小爱\n', encoding='utf-8')
     # 判别器词表：VoiceService 运行时写成 model_switch/wake.txt，
     # 只在主引擎命中后一次性回看历史，不参与流式 feed，也不塞进主 wake.txt。
