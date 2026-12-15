@@ -55,15 +55,41 @@ async def main():
     finished = asyncio.Event()
     status = {'mode': 'persistent', 'running': False, 'active_session': False, 'completed_sessions': 0}
 
-    # 监听 socket 失效时退出，让外部看门狗接管；普通会话异常仍由 asyncio 处理。
-    # 判定逻辑在 listener_guard（与 box_relay 共用，两边不再各写一份）。
+    # 监听 socket 失效时**原地重建**，不再退出进程。
+    # 退出虽然能靠外部看门狗拉起来，但会把正在进行的那一轮会话一起掐断
+    # （实测在盒子上表现为「聊到一半音箱掉线」）。判定逻辑在 listener_guard。
     loop = asyncio.get_running_loop()
+    server_ref = {'server': None}
+    rebuild_lock = asyncio.Lock()
+
+    async def rebuild_listener():
+        if rebuild_lock.locked():
+            return
+        async with rebuild_lock:
+            old = server_ref['server']
+            with contextlib.suppress(Exception):
+                old.close()
+                await old.wait_closed()
+            for attempt in range(30):
+                try:
+                    server_ref['server'] = await asyncio.start_server(handle, listen_host, PORT)
+                    status['running'] = True
+                    save()
+                    print(f'[guard] listener rebuilt on {listen_host}:{PORT} '
+                          f'(attempt {attempt + 1})', flush=True)
+                    return
+                except OSError as exc:
+                    print(f'[guard] rebuild failed: {exc}; retry in 2s', flush=True)
+                    await asyncio.sleep(2)
+            print('[guard] rebuild exhausted; exiting for guard restart', flush=True)
+            os._exit(1)
 
     def _loop_exception_handler(loop, context):
         exc = context.get('exception')
         if is_listener_failure(context.get('message', ''), exc):
-            print(f'[guard] listening socket died: {exc}; exiting for restart', flush=True)
-            os._exit(1)
+            print(f'[guard] listening socket died: {exc}; rebuilding listener', flush=True)
+            asyncio.ensure_future(rebuild_listener())
+            return
         loop.default_exception_handler(context)
 
     loop.set_exception_handler(_loop_exception_handler)
@@ -116,7 +142,7 @@ async def main():
             save()
 
     listen_host = os.environ.get('LISTEN_HOST', config['host'])
-    server = await asyncio.start_server(handle, listen_host, PORT)
+    server_ref['server'] = await asyncio.start_server(handle, listen_host, PORT)
     status['running'] = True
     save()
     print(f'[win_relay] listening on {listen_host}:{PORT}, device={DEVICE_IP}', flush=True)
@@ -135,17 +161,19 @@ async def main():
             ticks += 1
             if ticks % 5 == 0:
                 # 监听 socket 也可能静默失效（不触发 accept 回调），定期自检兜底。
-                for sock in server.sockets:
+                for sock in server_ref['server'].sockets:
                     if not socket_is_alive(sock):
-                        print('[guard] listening socket invalid; exiting for restart', flush=True)
-                        os._exit(1)
+                        print('[guard] listening socket invalid; rebuilding listener', flush=True)
+                        asyncio.ensure_future(rebuild_listener())
+                        break
 
     watcher = asyncio.create_task(watch_stop())
     try:
-        async with server:
-            await finished.wait()
+        await finished.wait()
     finally:
         watcher.cancel()
+        with contextlib.suppress(Exception):
+            server_ref['server'].close()
         for task in list(active):
             task.cancel()
         if active:
