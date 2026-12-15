@@ -24,6 +24,13 @@ public final class VoiceService extends Service {
     public static final String ACTION_SET_WAKE_WORD="local.lx04.doubao.screen.action.SET_WAKE_WORD";
     /** 【2026-12-12】界面「测试唤醒词」：跑一个 4 秒只判不唤醒的窗口 */
     public static final String ACTION_TEST_WAKE="local.lx04.doubao.screen.action.TEST_WAKE";
+    /** 一个进程只允许一个工作线程。
+     *  【2026-12-15】开机后实测出现 4 个同名线程，3 个空转，合计吃掉 ~280% CPU
+     *  （4 核里近 3 核），把小爱唤醒挤到卡顿。原因：onCreate 在进程存活期间被调了
+     *  多次（服务被系统销毁重建，但旧实例的线程还卡在采集循环里没退出），每次都
+     *  新起一个。这里用静态开关兜底，保证进程内至多一个 worker。 */
+    private static final java.util.concurrent.atomic.AtomicBoolean WORKER_RUNNING=
+        new java.util.concurrent.atomic.AtomicBoolean(false);
     private volatile boolean running;
     private PowerManager.WakeLock wakeLock;
     private static void setPaused(boolean value) {
@@ -42,7 +49,10 @@ public final class VoiceService extends Service {
             .setContentIntent(open).setOngoing(true).build());
         wakeLock=((PowerManager)getSystemService(POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"doubao:local-wake");
         wakeLock.acquire();
-        new Thread(()->{
+        if(!WORKER_RUNNING.compareAndSet(false,true)) {
+            Log.w("DoubaoService","WORKER_ALREADY_RUNNING skip spawn");
+        } else new Thread(()->{
+            try {
             while(running) {
                 try {
                     File model=new File(getFilesDir(),"model");model.mkdirs();
@@ -78,6 +88,7 @@ public final class VoiceService extends Service {
                 } catch(Throwable e) {Log.e("DoubaoService","WORKER_RETRY "+e.getClass().getSimpleName());}
                 if(running)try {Thread.sleep(5000);}catch(InterruptedException ignored){}
             }
+            } finally {WORKER_RUNNING.set(false);}
         },"doubao-local-wake").start();
     }
     @Override public int onStartCommand(Intent intent,int flags,int startId) {

@@ -23,7 +23,10 @@ extern "C" JNIEXPORT jlong JNICALL Java_KwsEngine_create(JNIEnv *env, jclass, js
   SherpaOnnxKeywordSpotterConfig config{};
   config.feat_config.sample_rate=16000; config.feat_config.feature_dim=80;
   config.model_config.transducer={encoder.c_str(),decoder.c_str(),joiner.c_str()};
-  config.model_config.tokens=tokens.c_str(); config.model_config.num_threads=2;
+  // 【2026-12-15】num_threads 2 -> 1：onnxruntime 的线程池默认会自旋等待，
+  // 在这台 4 核 A53 上空转的 worker 把 3 个核吃掉（实测 app 302% CPU），
+  // 小爱唤醒因此卡顿。小模型单线程反而更快（官方实测 14M RTF 单线程优于多线程）。
+  config.model_config.tokens=tokens.c_str(); config.model_config.num_threads=1;
   config.model_config.provider="cpu"; config.model_config.model_type="zipformer2";
   config.max_active_paths=8; config.num_trailing_blanks=0;
   config.keywords_score=3.0f; config.keywords_threshold=0.1f;

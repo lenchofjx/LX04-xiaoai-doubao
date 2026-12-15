@@ -8,6 +8,9 @@ export HOME=/data/data/com.termux/files/home
 export PATH="$PREFIX/bin:$PATH"
 export LD_LIBRARY_PATH="$PREFIX/lib"
 cd "$HOME/relay"
+# 【2026-12-15】申请 Termux 唤醒锁：盒子会进 Dreaming 休眠，没有 wake lock 时
+# Android 会把后台的中转/看门狗一并挂掉（实测 12-15 02:29 就是那样掉的，之后没人拉回来）。
+"$PREFIX/bin/termux-wake-lock" >/dev/null 2>&1 || true
 mkdir -p data
 rm -f data/stop
 # 等待网络就绪(开机早期 WiFi 可能还没拿到 IP)
