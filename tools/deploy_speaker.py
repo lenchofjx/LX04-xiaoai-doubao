@@ -63,11 +63,21 @@ def adb(serial: str, *args: str, capture: bool = True) -> str:
 
 
 def uid_of(serial: str) -> int:
-    out = adb(serial, "shell", f"dumpsys package {PKG} | grep -m1 appId=")
-    match = re.search(r"appId=(\d+)", out) or re.search(r"userId=(\d+)", out)
-    if not match:
-        raise RuntimeError("cannot determine app uid; is the package installed?")
-    return int(match.group(1))
+    """Package uid, across ROM versions.
+
+    Android 8.1 的 `dumpsys package` 里没有 `appId=`，但 `pm list packages -U`
+    一直都有。两者都试，避免脚本在不同固件上莫名失败。
+    """
+    for cmd in (f"pm list packages -U | grep '{PKG}'",
+                f"dumpsys package {PKG} | grep -m1 -E 'userId=|appId='"):
+        try:
+            out = adb(serial, "shell", cmd)
+        except RuntimeError:
+            continue
+        match = re.search(r"uid:(\d+)", out) or re.search(r"(?:userId|appId)=(\d+)", out)
+        if match:
+            return int(match.group(1))
+    raise RuntimeError("cannot determine app uid; is the package installed?")
 
 
 def main() -> None:
@@ -75,6 +85,10 @@ def main() -> None:
     parser.add_argument("--target", required=True, help="serial of the new speaker")
     parser.add_argument("--source", required=True, help="serial of the working speaker")
     parser.add_argument("--skip-install", action="store_true")
+    parser.add_argument("--skip-permission-tap", action="store_true",
+                        help="跳过自动点「继续」（权限复核弹窗）")
+    parser.add_argument("--tap", default="752 431",
+                        help="权限弹窗「继续」的坐标，默认适配 800x480 的 LX04")
     args = parser.parse_args()
 
     print(f"[1/5] checking adb link to {args.target}")
@@ -91,17 +105,34 @@ def main() -> None:
         local = Path(tmp) / "service-config.json"
         subprocess.run([str(ADB), "-s", args.source, "pull", CONFIG_REMOTE, str(local)],
                        check=True, capture_output=True)
+        adb(args.target, "shell", f"mkdir -p /data/data/{PKG}/files")
         adb(args.target, "push", str(local), CONFIG_REMOTE)
         # The token is never printed; only its length is reported for sanity.
         print(f"      config copied ({local.stat().st_size} bytes)")
 
-    print("[4/5] fixing config ownership so the app can read it")
+    print("[4/5] fixing ownership of the whole files dir")
     uid = uid_of(args.target)
+    # 只 chown 那个文件是不够的：adb push 会把 files/ 目录本身建成 root:root，
+    # 于是 APP 既写不了 model/ 也解不出模型，日志只报一个 FileNotFoundException。
     adb(args.target, "shell",
-        f"chown {uid}:{uid} {CONFIG_REMOTE} && chmod 600 {CONFIG_REMOTE}")
+        f"chown -R {uid}:{uid} /data/data/{PKG}/files && "
+        f"chmod 771 /data/data/{PKG}/files && chmod 600 {CONFIG_REMOTE}")
     print(f"      owner set to {uid}")
 
-    print("[5/5] starting the foreground service")
+    print("[5/5] starting the app")
+    adb(args.target, "shell",
+        f"am start -n {PKG}/.ConversationActivity")
+    # 首次安装时系统会弹「权限复核」，不点掉的话 APP 拿不到麦克风、服务也起不来。
+    if not args.skip_permission_tap:
+        import time
+        time.sleep(4)
+        focus = adb(args.target, "shell", "dumpsys window windows | grep mCurrentFocus")
+        if "ReviewPermissionsActivity" in focus:
+            print("      permission review dialog detected; tapping 继续")
+            adb(args.target, "shell", f"input tap {args.tap}")
+            time.sleep(3)
+        else:
+            print("      no permission dialog")
     adb(args.target, "shell",
         f"am start-foreground-service -a {PKG}.action.RESUME -n {PKG}/.VoiceService")
     print("done. verify on the device with:")

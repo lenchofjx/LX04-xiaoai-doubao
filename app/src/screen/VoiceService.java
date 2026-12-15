@@ -85,7 +85,7 @@ public final class VoiceService extends Service {
                     Class.forName("WakeEndpoint").getMethod("runForever",String.class,String.class,String.class,String.class,String.class)
                         .invoke(null,model.getAbsolutePath(),config.getAbsolutePath(),switchModel.getAbsolutePath(),
                                 reqExt==null?"":reqExt.getAbsolutePath(),reqInt.getAbsolutePath());
-                } catch(Throwable e) {Log.e("DoubaoService","WORKER_RETRY "+e.getClass().getSimpleName());}
+                } catch(Throwable e) {Log.e("DoubaoService","WORKER_RETRY "+e.getClass().getSimpleName()+": "+e.getMessage());}
                 if(running)try {Thread.sleep(5000);}catch(InterruptedException ignored){}
             }
             } finally {WORKER_RUNNING.set(false);}
