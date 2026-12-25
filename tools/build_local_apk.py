@@ -79,9 +79,14 @@ def main():
          "--output", BUILD / "dex", *inputs], env=env)
 
     repacked = BUILD / "unsigned.apk"
+    extra = ("assets/licenses/zxing-core-Apache-2.0.txt",
+             "assets/licenses/okhttp-Apache-2.0.txt",
+             "assets/licenses/okio-Apache-2.0.txt",
+             "assets/ota_version.txt")
     with zipfile.ZipFile(base) as src, zipfile.ZipFile(repacked, "w") as dst:
         for info in src.infolist():
-            if info.filename == "classes.dex":
+            # 基线 APK 已经带过这些文件时跳过，避免 apksigner 报 Duplicate ZIP entry
+            if info.filename == "classes.dex" or info.filename in extra:
                 continue
             data = src.read(info.filename)
             dst.writestr(info, data, compress_type=info.compress_type)

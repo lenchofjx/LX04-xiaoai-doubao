@@ -2,6 +2,19 @@
 
 本项目的迭代节奏以「实测结论」驱动。每条记录都对应一次真机验证。
 
+## [1.4.4] — 2026-12-25
+
+### 修复
+
+- **点打断要等播完才停**：直连会话补齐 `cancelResponse` / `clearPlayback` / `finishResponse` 状态机，立刻清播放队列并冻结在途 `response.*`（音频与字幕），收到 `response.canceled` 后解除静音（实测 252 ms 确认 / 266 ms unmute），5 秒兜底；不在播报时点打断直接恢复监听。
+- **语音打断无效**：直连分支接入本地 KWS 抢话检测，播报中再说当前主唤醒词即可打断；高通 RMS 门限 + 连续 3 块人声 + 3 秒冷却 + 关键词命中防 TTS 回声自打断，`files/no_voice_interrupt` 可关闭。
+- **说「结束对话」仍继续监听**：移植 `session_policy.is_goodbye` 显式结束语判定，命中即清播放、关云端会话、回待机，13 正例 / 8 反例通过；`files/no_voice_end` 可关闭。
+- **增量构建重复 ZIP 条目**：基线 APK 已含 `assets/licenses/*` 与 `assets/ota_version.txt` 时跳过写入，避免 `apksigner` 报 Duplicate ZIP entry。
+
+### 变更
+
+- 1.4.4（版本码 111）同签名覆盖安装保留凭证与配置，并同步写入 `/vendor/app/Doubao/Doubao.apk` 与一键刷机包 `vendor.img` 基线；两份去敏文档更新至 v1.4。
+
 ## [1.3.0] — 2026-12-25
 
 ### 新增

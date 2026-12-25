@@ -20,6 +20,21 @@ public final class DoubaoDirectSession {
     private static final int OUTPUT_RATE = 24000;
     private static final int PACKET_BYTES = 640;
     private static final String GREETING = "你好，我是豆包。请说吧。";
+    private static final String FILES_DIR = "/data/data/local.lx04.doubao.screen/files";
+    /** 语音打断（播报中再说唤醒词）：与中转版 AudioEndpoint 相同的加固门限。 */
+    private static final double BARGE_MIN_RMS = 180.0;
+    private static final double BARGE_TARGET_RMS = 2600.0;
+    private static final int BARGE_LOUD_BLOCKS = 3;
+    private static final int BARGE_BLOCK_FRAMES = 320;
+    private static final long BARGE_COOLDOWN_MS = 3000;
+    private static final long CANCEL_ACK_TIMEOUT_MS = 5000;
+
+    /** Conservative explicit exit phrases; identical to relay's session_policy.is_goodbye. */
+    private static boolean isGoodbye(String text) {
+        if (text == null) return false;
+        String compact = text.replaceAll("[\\s，。！？、,.!?：:~～]+", "");
+        return compact.matches("(?:好的?|嗯|豆包|谢谢)?(?:再见|拜拜|结束对话|退出对话|不聊了|先这样吧|别说了|停一下|闭嘴)(?:豆包|了|吧)?");
+    }
 
     private static JSONObject config(String path) throws Exception {
         File file = new File(path);
@@ -258,11 +273,14 @@ public final class DoubaoDirectSession {
         System.out.println("DIRECT_READY total_ms=" + (SystemClock.elapsedRealtime() - t0));
         UiBridge.state("listening", false, false);
 
-        boolean useCall = !new File("/data/data/local.lx04.doubao.screen/files/use_music_stream").isFile();
+        boolean useCall = !new File(FILES_DIR, "use_music_stream").isFile();
         int streamType = useCall ? AudioManager.STREAM_VOICE_CALL : AudioManager.STREAM_MUSIC;
+        // 语音打断与语音结束默认开启；建 no_voice_interrupt / no_voice_end 文件可分别关闭。
+        boolean voiceInterrupt = !new File(FILES_DIR, "no_voice_interrupt").isFile();
+        boolean voiceEnd = !new File(FILES_DIR, "no_voice_end").isFile();
         double outGain = 1.0;
         try {
-            File gainFile = new File("/data/data/local.lx04.doubao.screen/files/out_gain");
+            File gainFile = new File(FILES_DIR, "out_gain");
             if (gainFile.isFile()) {
                 byte[] bytes = new byte[32];
                 FileInputStream in = new FileInputStream(gainFile);
@@ -289,25 +307,74 @@ public final class DoubaoDirectSession {
         final AtomicBoolean audioDone = new AtomicBoolean(false);
         final AtomicBoolean responseDone = new AtomicBoolean(false);
         final AtomicBoolean responseHasAudio = new AtomicBoolean(false);
+        // 取消状态机对齐 relay.py：点打断后立刻冻结并丢弃当前 response 的所有事件，
+        // 直到云端回 response.canceled（或 5s 超时兜底）再 unmute 恢复监听。
+        final AtomicBoolean cancelPending = new AtomicBoolean(false);
+        final AtomicBoolean suppressOutput = new AtomicBoolean(false);
+        final AtomicLong cancelStarted = new AtomicLong(0);
+        final AtomicLong lastInterrupt = new AtomicLong(0);
         final AtomicLong playBase = new AtomicLong(playback.getPlaybackHeadPosition() & 0xffffffffL);
         final ScreenText screen = new ScreenText();
         final long[] lastScreen = {0};
         final long[] resumeAt = {0};
         final long[] appendCount = {0};
         final long[] audioDoneAt = {0};
+        final Runnable clearPlayback = new Runnable() {
+            public void run() {
+                synchronized (outputLock) {
+                    playBase.set(playback.getPlaybackHeadPosition() & 0xffffffffL);
+                    playback.pause(); playback.flush(); framesWritten.set(0); playback.play();
+                }
+            }
+        };
         final Runnable finishResponse = new Runnable() {
             public void run() {
                 try {
+                    cancelPending.set(false);
+                    suppressOutput.set(false);
                     screen.complete();
                     UiBridge.update(screen.snapshot("listening"));
                     speaking.set(false);
                     audioDone.set(false);
                     responseDone.set(false);
+                    responseHasAudio.set(false);
+                    audioDoneAt[0] = 0;
                     resumeAt[0] = SystemClock.elapsedRealtime() + 250;
                     synchronized (ws) { ws.sendText("{\"type\":\"input_audio_unmute.commit\"}"); }
                     System.out.println("DIRECT_UNMUTE appended=" + appendCount[0]);
                 } catch (Exception e) {
                     System.out.println("DIRECT_UNMUTE_ERR " + e.getClass().getSimpleName());
+                    running.set(false);
+                }
+            }
+        };
+        final Runnable cancelResponse = new Runnable() {
+            public void run() {
+                try {
+                    boolean wasSpeaking = speaking.get();
+                    clearPlayback.run();
+                    speaking.set(false);
+                    audioDone.set(false);
+                    responseDone.set(false);
+                    responseHasAudio.set(false);
+                    audioDoneAt[0] = 0;
+                    screen.interrupt();
+                    // 没有在播报时不需要等云端 response.canceled，直接恢复监听（对齐 relay.py）
+                    if (!cancelPending.get() && !wasSpeaking) {
+                        finishResponse.run();
+                        System.out.println("DIRECT_CANCEL_NOOP");
+                        return;
+                    }
+                    cancelPending.set(true);
+                    suppressOutput.set(true);
+                    cancelStarted.set(SystemClock.elapsedRealtime());
+                    lastInterrupt.set(SystemClock.elapsedRealtime());
+                    resumeAt[0] = SystemClock.elapsedRealtime() + 350;
+                    UiBridge.update(screen.snapshot("interrupting"));
+                    synchronized (ws) { ws.sendText("{\"type\":\"response.cancel\"}"); }
+                    System.out.println("DIRECT_CANCEL_SENT");
+                } catch (Exception e) {
+                    System.out.println("DIRECT_CANCEL_ERR " + e.getClass().getSimpleName());
                     running.set(false);
                 }
             }
@@ -328,10 +395,23 @@ public final class DoubaoDirectSession {
                         if (message == null) break;
                         JSONObject event = new JSONObject(message);
                         String kind = event.optString("type", "");
+                        if ("response.canceled".equals(kind)) {
+                            System.out.println("DIRECT_CANCELED");
+                            cancelPending.set(false);
+                            suppressOutput.set(false);
+                            clearPlayback.run();
+                            screen.interrupt();
+                            finishResponse.run();
+                            continue;
+                        }
+                        // 打断请求已发出但云端仍在推旧回答：丢掉所有在途 response 事件，
+                        // 否则点完打断仍会把上一句播完，用户以为打断无效。
+                        if (suppressOutput.get() && kind.startsWith("response.")) continue;
                         if (!"response.output_audio.delta".equals(kind)
                                 && !"input_audio_transcription.delta".equals(kind)) {
                             System.out.println("DIRECT_EVT " + kind + " speaking=" + speaking.get()
-                                    + " audioDone=" + audioDone.get() + " responseDone=" + responseDone.get());
+                                    + " audioDone=" + audioDone.get() + " responseDone=" + responseDone.get()
+                                    + " cancel=" + cancelPending.get());
                         }
                         if ("error".equals(kind)) {
                             System.out.println("DIRECT_CLOUD_ERROR " + event.optJSONObject("error"));
@@ -352,6 +432,18 @@ public final class DoubaoDirectSession {
                             if (now - lastScreen[0] >= 120 || !kind.endsWith(".delta")) {
                                 UiBridge.update(screen.snapshot(state));
                                 lastScreen[0] = now;
+                            }
+                        }
+                        // 中转版由 session_policy.is_goodbye 结束会话；直连版此前漏了这段，
+                        // 导致说「结束对话」被当成普通问题，豆包回一句「好的再见」后仍在监听。
+                        if (voiceEnd && kind.endsWith("input_audio_transcription.completed")) {
+                            String transcript = event.optString("transcript", event.optString("text", ""));
+                            if (isGoodbye(transcript)) {
+                                System.out.println("DIRECT_GOODBYE");
+                                clearPlayback.run();
+                                UiBridge.update(screen.snapshot("standby"));
+                                running.set(false);
+                                break;
                             }
                         }
                         if ("response.created".equals(kind)) {
@@ -401,14 +493,6 @@ public final class DoubaoDirectSession {
                             responseDone.set(true);
                             if (speaking.get() && (!responseHasAudio.get() || audioDone.get())) finishResponse.run();
                         }
-                        if ("response.canceled".equals(kind)) {
-                            screen.interrupt();
-                            synchronized (outputLock) {
-                                playBase.set(playback.getPlaybackHeadPosition() & 0xffffffffL);
-                                playback.pause(); playback.flush(); framesWritten.set(0); playback.play();
-                            }
-                            finishResponse.run();
-                        }
                     }
                 } catch (Exception e) {
                     if (running.get()) System.out.println("DIRECT_RECV_STOP " + e.getClass().getSimpleName());
@@ -442,8 +526,16 @@ public final class DoubaoDirectSession {
             double previousInput = 0, previousOutput = 0;
             double alpha = Math.exp(-2 * Math.PI * 60 / SAMPLE_RATE);
             ByteArrayOutputStream partial = new ByteArrayOutputStream();
+            float[] bargeRaw = new float[BARGE_BLOCK_FRAMES];
+            int[] bargeFilled = {0};
+            double[] bargeGain = {1.0};
+            int[] loudBlocks = {0};
             while (running.get() && SessionControl.enabled && SystemClock.elapsedRealtime() < deadline) {
                 long now = SystemClock.elapsedRealtime();
+                if (cancelPending.get() && now - cancelStarted.get() > CANCEL_ACK_TIMEOUT_MS) {
+                    System.out.println("DIRECT_CANCEL_TIMEOUT");
+                    finishResponse.run();
+                }
                 if (speaking.get() && audioDone.get() && !responseDone.get()
                         && audioDoneAt[0] > 0 && now - audioDoneAt[0] > 3000) {
                     System.out.println("DIRECT_UNMUTE_FALLBACK response.done missing");
@@ -451,14 +543,9 @@ public final class DoubaoDirectSession {
                 }
                 String command = SessionControl.poll();
                 if (command != null) {
-                    synchronized (outputLock) {
-                        playBase.set(playback.getPlaybackHeadPosition() & 0xffffffffL);
-                        playback.pause(); playback.flush(); framesWritten.set(0); playback.play();
-                    }
-                    speaking.set(false);
+                    clearPlayback.run();
                     if ("interrupt".equals(command)) {
-                        screen.interrupt();
-                        synchronized (ws) { ws.sendText("{\"type\":\"response.cancel\"}"); }
+                        cancelResponse.run();
                     } else if ("end".equals(command)) {
                         running.set(false);
                         break;
@@ -468,6 +555,9 @@ public final class DoubaoDirectSession {
                 if (count < 0) throw new IllegalStateException("Capture read failed: " + count);
                 if (count == 0) { SystemClock.sleep(5); continue; }
                 if (count % 2 != 0) throw new IllegalStateException("Incomplete stereo frame");
+                boolean bargeActive = voiceInterrupt && SessionControl.engine != null && speaking.get()
+                        && !cancelPending.get() && now - lastInterrupt.get() > BARGE_COOLDOWN_MS;
+                if (!bargeActive) { bargeFilled[0] = 0; loudBlocks[0] = 0; }
                 for (int i = 0; i < count; i += 2) {
                     double sample = pcm[i];
                     double filtered = alpha * (previousOutput + sample - previousInput);
@@ -477,6 +567,41 @@ public final class DoubaoDirectSession {
                     if (amplified > 32767) amplified = 32767;
                     partial.write(amplified & 0xff);
                     partial.write((amplified >>> 8) & 0xff);
+                    if (bargeActive) {
+                        bargeRaw[bargeFilled[0]++] = (float) filtered;
+                        if (bargeFilled[0] == BARGE_BLOCK_FRAMES) {
+                            double hpSumSq = 0;
+                            for (int j = 0; j < bargeRaw.length; j++) hpSumSq += bargeRaw[j] * bargeRaw[j];
+                            double rms = Math.sqrt(hpSumSq / bargeRaw.length);
+                            if (rms > BARGE_MIN_RMS) {
+                                if (loudBlocks[0] == 0) SessionControl.engine.reset();
+                                double desired = BARGE_TARGET_RMS / rms;
+                                if (desired < 1) desired = 1;
+                                if (desired > 40) desired = 40;
+                                bargeGain[0] += 0.5 * (desired - bargeGain[0]);
+                                float[] mono = new float[bargeRaw.length];
+                                for (int j = 0; j < mono.length; j++) {
+                                    double v = bargeRaw[j] * bargeGain[0] / 32768.0;
+                                    mono[j] = (float) Math.max(-0.98, Math.min(0.98, v));
+                                }
+                                loudBlocks[0]++;
+                                // 连续几块明显有人说话才喂 KWS；命中主唤醒词即语音打断。
+                                if (loudBlocks[0] >= BARGE_LOUD_BLOCKS) {
+                                    String hit = SessionControl.engine.feedKeyword(mono);
+                                    if (!hit.isEmpty() && !hit.contains("小爱")) {
+                                        System.out.println("DIRECT_BARGE_HIT word=" + hit);
+                                        loudBlocks[0] = 0;
+                                        cancelResponse.run();
+                                        break;
+                                    }
+                                }
+                            } else {
+                                loudBlocks[0] = 0;
+                                bargeGain[0] += 0.5 * (1.0 - bargeGain[0]);
+                            }
+                            bargeFilled[0] = 0;
+                        }
+                    }
                 }
                 byte[] buffered = partial.toByteArray();
                 int usable = buffered.length / PACKET_BYTES * PACKET_BYTES;
