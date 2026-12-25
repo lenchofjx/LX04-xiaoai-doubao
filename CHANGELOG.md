@@ -2,6 +2,22 @@
 
 本项目的迭代节奏以「实测结论」驱动。每条记录都对应一次真机验证。
 
+## [1.4.7] — 2026-12-25
+
+### 变更
+
+- **语音打断通路对齐转正**：会话采集由 `MIC + STEREO` 统一为 `VOICE_COMMUNICATION + MONO + AcousticEchoCanceler`，`AudioTrack` 与 `AudioRecord` 共用 `audioSessionId`；取消 ×12 硬放大，改为对送 KWS 的音频做 AGC 归一化（目标 RMS 2600，上限 12 倍），打断门限降为 260，正常音量喊「你好豆包」即可打断，无需盖过播报声。离线录下播放参考与麦克风数据做交叉相关，相关性仅 0.14，证实 HAL 已消掉线性回声，残余 ~600 RMS 为非线性残差，软件自适应滤波无效。
+- **默认播放音量 16/20 → 13/20**：播报更柔和且残余回声同比降低；`/sdcard/doubao_vol` 仍可覆盖。
+
+### 修复
+
+- **系统应用部署脚本误卸载**：`deploy_lx04.py --system-app` 不再对已系统应用化的机器执行 `pm uninstall -k`（该 ROM 上会禁用 `/vendor/app` 系统包、清空 `RECORD_AUDIO` 授权并变更 UID，留下 ghost 记录），改为覆盖 `/vendor/app` 基线后执行 `pm install -r` + `pm enable` + `pm grant RECORD_AUDIO`。
+- **灰度开关**：`files/legacy_mic_barge` 回退旧裸麦通路，`files/no_aec`、`files/barge_min_rms`、`files/no_voice_interrupt`、`files/barge_debug` 分别控制 AEC、门限、语音打断与电平日志。
+
+### 验证
+
+- 1.4.7（版本码 114）在两台音箱上实测 `BARGE_CAPTURE src=VOICE_COMMUNICATION ch=MONO aec=on barge_min=260.0`，欢迎语播报期 KWS 误命中 0 次，音量 13/20；`/vendor/app/Doubao/Doubao.apk` 与一键刷机包 `vendor.img` 基线同步更新，两份去敏文档升至 v1.4.7。
+
 ## [1.4.6] — 2026-12-25
 
 ### 新增

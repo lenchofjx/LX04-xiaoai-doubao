@@ -175,11 +175,14 @@ def install_system_app(adb, serial, apk):
     if avail < need_kb:
         sys.exit("not enough /vendor space even after pruning")
 
-    # Remove the /data/app copy first (-k keeps /data/data so api_key/token survive),
-    # then install the system copy so there is never a duplicate package.
+    # NEVER `pm uninstall -k` here: on this ROM uninstalling an UPDATED_SYSTEM_APP
+    # disables the /vendor/app system package (enabled=0), drops RECORD_AUDIO and
+    # reassigns the app UID even with -k, leaving a ghost /data/app record.
+    # Copy the baseline into /vendor/app and finish with `pm install -r` so the
+    # running copy, /data/data credentials and runtime permissions stay consistent.
     pm_path = sh(adb, serial, f"pm path {PKG} | head -1", check=False)
-    if pm_path.startswith("package:/data/app/"):
-        run(adb, serial, "shell", f"pm uninstall -k --user 0 {PKG}")
+    if not pm_path:
+        sys.exit("package not found before system-app install")
     tmp = f"{TMP}/doubao_sys.apk"
     dst = "/vendor/app/Doubao/Doubao.apk"
     run(adb, serial, "push", str(apk), tmp)
@@ -187,8 +190,10 @@ def install_system_app(adb, serial, apk):
        f"mkdir -p /vendor/app/Doubao && "
        f"cp -f {tmp} {dst} && "
        f"chown root:root {dst} && chmod 0644 {dst} && "
-       f"chcon u:object_r:vendor_app_file:s0 {dst} && "
-       f"rm -f {tmp}")
+       f"chcon u:object_r:vendor_app_file:s0 {dst}")
+    run(adb, serial, "shell", f"pm install -r {tmp}")
+    sh(adb, serial, f"pm enable {PKG} && pm grant {PKG} android.permission.RECORD_AUDIO")
+    sh(adb, serial, f"rm -f {tmp}")
     print("system APK installed at", dst)
 
     # Android 8.1 does NOT extract native libraries from a preinstalled /vendor/app APK.

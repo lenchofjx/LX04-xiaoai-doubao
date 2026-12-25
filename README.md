@@ -228,12 +228,12 @@ h uí d ào x iǎo ài qǐ lái :3.0 #0.10 @回到小爱起来
 - **发货重置**：`python tools/factory_reset_speaker.py --ip <SPEAKER-IP>`（或 `--serial <USB-SERIAL>`）仅清除白名单凭证与标记，恢复默认直连并输出新配置地址。
 - **手动 OTA**：配置页上传 APK，校验同签名与 `assets/ota_version.txt`（`name|code|min_code`）防降级，root 守护 30 秒 watchdog 静默 `pm install -r`；无后台自动检测。
 - **系统应用与部署**：`python tools/deploy_lx04.py --serial <USB-SERIAL> --system-app --reboot` 将 APK 装为 `/vendor/app/Doubao/Doubao.apk` 并部署 4 个守护文件；`--apk-only` 日常覆盖安装，`--check` 只读核对。
-- **音量**：播报走 `STREAM_VOICE_CALL`（混音器恒 0 dB），`/sdcard/doubao_vol` 基准 16/20 每次切入补；`tools/set_volume.py` 查看与调整。
+- **音量**：播报走 `STREAM_VOICE_CALL`（混音器恒 0 dB），`/sdcard/doubao_vol` 基准 13/20（v1.4.7 起，≈65%）每次切入补；`tools/set_volume.py` 查看与调整。
 - **一键刷机包**：定制 `vendor.img`（268 MiB ext4）含系统应用与守护脚本，已裁剪停用系统应用；放在原厂刷机 exe 同级同名目录即可覆盖壳内虚拟文件。仓库不分发刷机 exe 与厂商固件。
 
 ### v1.4 会话收敛（APK 1.4.4 / 111）
 
-- **立刻打断**：点打断或播报中再说主唤醒词，立即清播放队列、冻结并丢弃在途 `response.*` 事件，等 `response.canceled`（5 秒兜底）后解除静音恢复聆听；KWS 抢话加高通 RMS 门限、连续 3 块人声与 3 秒冷却防 TTS 回声自打断。
+- **立刻打断**：点打断或播报中再说主唤醒词，立即清播放队列、冻结并丢弃在途 `response.*` 事件，等 `response.canceled`（5 秒兜底）后解除静音恢复聆听；会话采集与待机唤醒统一为 `VOICE_COMMUNICATION + MONO + AEC`（共享 `audioSessionId`），送 KWS 的音频经 AGC 归一化、门限 260，连续 3 块人声与 3 秒冷却防 TTS 回声自打断，正常音量即可插话，无需盖过播报（v1.4.7；`files/legacy_mic_barge`、`files/barge_min_rms`、`files/no_voice_interrupt`、`files/barge_debug` 可回退或调参）。
 - **语音结束**：ASR 文本命中显式结束语（`is_goodbye`）即清播放、关云端会话、回待机，排除「先不要结束对话」「再见是什么意思」等非结束句。
 - **基线一致**：1.4.4 同签名覆盖安装保留凭证与配置，并同步写入 `/vendor/app/Doubao/Doubao.apk` 与一键刷机包 `vendor.img` 基线。
 

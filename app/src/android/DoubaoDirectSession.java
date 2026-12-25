@@ -21,8 +21,10 @@ public final class DoubaoDirectSession {
     private static final int PACKET_BYTES = 640;
     private static final String GREETING = "你好，我是豆包。请说吧。";
     private static final String FILES_DIR = "/data/data/local.lx04.doubao.screen/files";
-    /** 语音打断（播报中再说唤醒词）：与中转版 AudioEndpoint 相同的加固门限。 */
+    /** 语音打断（播报中再说唤醒词）：旧 MIC 裸麦通路门限。 */
     private static final double BARGE_MIN_RMS = 180.0;
+    /** VOICE_COMMUNICATION 通路（HAL 已做 AGC+NS+AEC）的打断门限：低于正常说话电平、高于静默残差。 */
+    private static final double BARGE_MIN_RMS_CLEAN = 260.0;
     private static final double BARGE_TARGET_RMS = 2600.0;
     private static final int BARGE_LOUD_BLOCKS = 3;
     private static final int BARGE_BLOCK_FRAMES = 320;
@@ -296,15 +298,15 @@ public final class DoubaoDirectSession {
             }
         } catch (Exception ignored) {}
 
-        // P0 采集通路对齐（files/p0_aec 开关，默认关闭保持 1.4.5 行为）：
-        // 与待机 WakeEndpoint 统一为 VOICE_COMMUNICATION + MONO + AcousticEchoCanceler，
-        // 并让 AudioTrack 与 AudioRecord 共用 audioSessionId，使系统 AEC 拿到播放参考。
-        // 该通路 HAL 内已做 AGC + NS + AEC（实测 -4.7 dBFS），不可再叠 ×12 放大。
-        final boolean p0 = new File(FILES_DIR, "p0_aec").isFile();
-        final boolean p0Dump = p0 && new File(FILES_DIR, "p0_dump").isFile();
-        final int capChannel = p0 ? AudioFormat.CHANNEL_IN_MONO : AudioFormat.CHANNEL_IN_STEREO;
-        final int capSource = p0 ? MediaRecorder.AudioSource.VOICE_COMMUNICATION : MediaRecorder.AudioSource.MIC;
-        double barMin = p0 ? 500.0 : BARGE_MIN_RMS;
+        // 采集通路对齐（1.4.7 起为默认）：与待机 WakeEndpoint 统一为
+        // VOICE_COMMUNICATION + MONO + AcousticEchoCanceler，并让 AudioTrack 与
+        // AudioRecord 共用 audioSessionId，使系统 AEC 拿到播放参考。
+        // HAL 内已做 AGC + NS + AEC（实测采集与播放参考相关性仅 0.14，线性回声
+        // 已被消掉），绝不能再叠 ×12 放大；旧裸 MIC 通路仅留 legacy_mic_barge 回退。
+        final boolean legacyMic = new File(FILES_DIR, "legacy_mic_barge").isFile();
+        final int capChannel = legacyMic ? AudioFormat.CHANNEL_IN_STEREO : AudioFormat.CHANNEL_IN_MONO;
+        final int capSource = legacyMic ? MediaRecorder.AudioSource.MIC : MediaRecorder.AudioSource.VOICE_COMMUNICATION;
+        double barMin = legacyMic ? BARGE_MIN_RMS : BARGE_MIN_RMS_CLEAN;
         try {
             File rmsFile = new File(FILES_DIR, "barge_min_rms");
             if (rmsFile.isFile()) {
@@ -322,24 +324,24 @@ public final class DoubaoDirectSession {
         final AudioRecord capture = new AudioRecord(capSource, SAMPLE_RATE,
                 capChannel, AudioFormat.ENCODING_PCM_16BIT, Math.max(captureMin, 32000));
         android.media.audiofx.AcousticEchoCanceler aec = null;
-        if (p0) {
-            boolean aecOff = new File(FILES_DIR, "p0_no_aec").isFile();
+        if (!legacyMic) {
+            boolean aecOff = new File(FILES_DIR, "no_aec").isFile();
             try {
                 if (!aecOff && android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
                     aec = android.media.audiofx.AcousticEchoCanceler.create(capture.getAudioSessionId());
                     if (aec != null) aec.setEnabled(true);
                 }
             } catch (Throwable ignored) {}
-            System.out.println("P0_CAPTURE src=VOICE_COMMUNICATION ch=MONO aec="
+            System.out.println("BARGE_CAPTURE src=VOICE_COMMUNICATION ch=MONO aec="
                     + (aec != null ? "on" : (aecOff ? "disabled" : "unavailable"))
                     + " session=" + capture.getAudioSessionId() + " barge_min=" + bargeMin);
         }
-        final AudioTrack playback = p0
+        final AudioTrack playback = legacyMic
                 ? new AudioTrack(streamType, OUTPUT_RATE, AudioFormat.CHANNEL_OUT_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT, Math.max(playMin, 9600), AudioTrack.MODE_STREAM,
-                        capture.getAudioSessionId())
+                        AudioFormat.ENCODING_PCM_16BIT, Math.max(playMin, 9600), AudioTrack.MODE_STREAM)
                 : new AudioTrack(streamType, OUTPUT_RATE, AudioFormat.CHANNEL_OUT_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT, Math.max(playMin, 9600), AudioTrack.MODE_STREAM);
+                        AudioFormat.ENCODING_PCM_16BIT, Math.max(playMin, 9600), AudioTrack.MODE_STREAM,
+                        capture.getAudioSessionId());
         try { playback.setVolume(1.0f); } catch (Throwable ignored) {}
 
         final double playGain = outGain;
@@ -574,8 +576,9 @@ public final class DoubaoDirectSession {
             double[] bargeGain = {1.0};
             int[] loudBlocks = {0};
             int[] bargeBlocks = {0};
-            final int step = p0 ? 1 : 2;
-            final double inputGain = p0 ? 1.0 : 12.0;
+            final boolean barDebug = new File(FILES_DIR, "barge_debug").isFile();
+            final int step = legacyMic ? 2 : 1;
+            final double inputGain = legacyMic ? 12.0 : 1.0;
             while (running.get() && SessionControl.enabled && SystemClock.elapsedRealtime() < deadline) {
                 long now = SystemClock.elapsedRealtime();
                 if (cancelPending.get() && now - cancelStarted.get() > CANCEL_ACK_TIMEOUT_MS) {
@@ -600,7 +603,7 @@ public final class DoubaoDirectSession {
                 int count = capture.read(pcm, 0, pcm.length, AudioRecord.READ_NON_BLOCKING);
                 if (count < 0) throw new IllegalStateException("Capture read failed: " + count);
                 if (count == 0) { SystemClock.sleep(5); continue; }
-                if (!p0 && count % 2 != 0) throw new IllegalStateException("Incomplete stereo frame");
+                if (legacyMic && count % 2 != 0) throw new IllegalStateException("Incomplete stereo frame");
                 boolean bargeActive = voiceInterrupt && SessionControl.engine != null && speaking.get()
                         && !cancelPending.get() && now - lastInterrupt.get() > BARGE_COOLDOWN_MS;
                 if (!bargeActive) { bargeFilled[0] = 0; loudBlocks[0] = 0; }
@@ -619,18 +622,19 @@ public final class DoubaoDirectSession {
                             double hpSumSq = 0;
                             for (int j = 0; j < bargeRaw.length; j++) hpSumSq += bargeRaw[j] * bargeRaw[j];
                             double rms = Math.sqrt(hpSumSq / bargeRaw.length);
-                            if (p0Dump && (bargeBlocks[0]++ % 20 == 0)) {
-                                System.out.println("P0_BARGE_RMS rms=" + (int) rms
-                                        + " loud=" + loudBlocks[0] + " min=" + (int) bargeMin);
+                            if (barDebug && (bargeBlocks[0]++ % 20 == 0)) {
+                                System.out.println("BARGE_RMS rms=" + (int) rms
+                                        + " loud=" + loudBlocks[0] + " min=" + (int) bargeMin
+                                        + " gain=" + (int) (bargeGain[0] * 100));
                             }
                             if (rms > bargeMin) {
                                 if (loudBlocks[0] == 0) SessionControl.engine.reset();
-                                if (!p0) {
-                                    double desired = BARGE_TARGET_RMS / rms;
-                                    if (desired < 1) desired = 1;
-                                    if (desired > 40) desired = 40;
-                                    bargeGain[0] += 0.5 * (desired - bargeGain[0]);
-                                }
+                                // AGC：把正常音量的插话归一化到 KWS 舒适电平，
+                                // 避免必须盖过豆包播报声才能触发唤醒词打断。
+                                double desired = BARGE_TARGET_RMS / Math.max(rms, 1.0);
+                                if (desired < 1) desired = 1;
+                                if (desired > (legacyMic ? 40 : 12)) desired = legacyMic ? 40 : 12;
+                                bargeGain[0] += (legacyMic ? 0.5 : 0.35) * (desired - bargeGain[0]);
                                 float[] mono = new float[bargeRaw.length];
                                 for (int j = 0; j < mono.length; j++) {
                                     double v = bargeRaw[j] * bargeGain[0] / 32768.0;
