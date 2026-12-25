@@ -5,6 +5,7 @@ import contextlib
 import hmac
 import json
 import os
+import re
 import time
 
 from cloud import connection, session_create
@@ -28,6 +29,10 @@ async def conversation(reader, writer, token, seconds, report, *, stop_on_goodby
         raise ValueError('Endpoint token rejected')
     if (hello.get('rate'), hello.get('channels'), hello.get('version')) != (16000, 2, 1):
         raise ValueError('Unexpected endpoint audio format')
+    voice = hello.get('voice', 'zh_female_vv_jupiter_bigtts')
+    if not isinstance(voice, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{3,128}', voice):
+        voice = 'zh_female_vv_jupiter_bigtts'
+    enable_music = bool(hello.get('music', False))
     report['device_connected'] = True
     adapter = PcmAdapter(gain=12)
     speaking = False; sequence = 0; waiting_ack = None; response_has_audio = False; resume_at = 0.0
@@ -50,7 +55,7 @@ async def conversation(reader, writer, token, seconds, report, *, stop_on_goodby
             async with send_lock:
                 await ws.send(json.dumps(message, ensure_ascii=False))
 
-        await send(session_create())
+        await send(session_create(voice, enable_music))
         while True:
             event = json.loads(await asyncio.wait_for(ws.recv(), 10))
             if event.get('type') == 'error':

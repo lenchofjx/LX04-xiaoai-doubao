@@ -49,14 +49,19 @@ def websearch_dialog():
     return dialog
 
 
-def session_create():
+DEFAULT_VOICE = 'zh_female_vv_jupiter_bigtts'
+
+
+def session_create(voice=DEFAULT_VOICE, enable_music=False):
     message = {'type': 'session.create', 'session': {
         'model': '1.2.6.1',
         'instructions': '你是豆包，请用中文自然、简短地回答，每次一到三句话。',
         'audio': {'input': {'format': {'type': 'pcm', 'rate': 16000}},
                   'output': {'format': {'type': 'pcm', 'rate': 24000},
-                             'voice': 'zh_female_vv_jupiter_bigtts'}}}}
-    dialog = websearch_dialog()
+                             'voice': voice or DEFAULT_VOICE}}}}
+    dialog = websearch_dialog() or {}
+    if enable_music:
+        dialog['enable_music'] = True
     if dialog:
         # extension 是 session 的同级字段，不是它的子字段（见了文档示例）。
         message['extension'] = {'dialog': dialog}

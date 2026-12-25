@@ -51,11 +51,16 @@ public final class DoubaoDirectSession {
                 .put("type", "pcm").put("rate", SAMPLE_RATE));
         JSONObject output = new JSONObject()
                 .put("format", new JSONObject().put("type", "pcm_s16le").put("rate", OUTPUT_RATE))
-                .put("voice", "zh_female_vv_jupiter_bigtts");
+                .put("voice", ApiKeyStore.voiceType());
         JSONObject session = new JSONObject()
                 .put("model", "1.2.6.1")
                 .put("instructions", "你是豆包，请用中文自然、简短地回答，每次一到三句话。")
                 .put("audio", new JSONObject().put("input", input).put("output", output));
+        // Seeduplex 全双工 3.0：唱歌等专有能力通过 extension.dialog.extra 透传。
+        if (ApiKeyStore.musicEnabled()) {
+            session.put("extension", new JSONObject().put("dialog",
+                    new JSONObject().put("extra", new JSONObject().put("enable_music", true))));
+        }
         return new JSONObject().put("type", "session.create").put("session", session);
     }
 
@@ -291,12 +296,50 @@ public final class DoubaoDirectSession {
             }
         } catch (Exception ignored) {}
 
-        int captureMin = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT);
+        // P0 采集通路对齐（files/p0_aec 开关，默认关闭保持 1.4.5 行为）：
+        // 与待机 WakeEndpoint 统一为 VOICE_COMMUNICATION + MONO + AcousticEchoCanceler，
+        // 并让 AudioTrack 与 AudioRecord 共用 audioSessionId，使系统 AEC 拿到播放参考。
+        // 该通路 HAL 内已做 AGC + NS + AEC（实测 -4.7 dBFS），不可再叠 ×12 放大。
+        final boolean p0 = new File(FILES_DIR, "p0_aec").isFile();
+        final boolean p0Dump = p0 && new File(FILES_DIR, "p0_dump").isFile();
+        final int capChannel = p0 ? AudioFormat.CHANNEL_IN_MONO : AudioFormat.CHANNEL_IN_STEREO;
+        final int capSource = p0 ? MediaRecorder.AudioSource.VOICE_COMMUNICATION : MediaRecorder.AudioSource.MIC;
+        double barMin = p0 ? 500.0 : BARGE_MIN_RMS;
+        try {
+            File rmsFile = new File(FILES_DIR, "barge_min_rms");
+            if (rmsFile.isFile()) {
+                byte[] bytes = new byte[32];
+                FileInputStream in = new FileInputStream(rmsFile);
+                int n = in.read(bytes);
+                in.close();
+                double parsed = Double.parseDouble(new String(bytes, 0, Math.max(0, n), StandardCharsets.UTF_8).trim());
+                if (parsed >= 50 && parsed <= 8000) barMin = parsed;
+            }
+        } catch (Exception ignored) {}
+        final double bargeMin = barMin;
+        int captureMin = AudioRecord.getMinBufferSize(SAMPLE_RATE, capChannel, AudioFormat.ENCODING_PCM_16BIT);
         int playMin = AudioTrack.getMinBufferSize(OUTPUT_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
-        final AudioRecord capture = new AudioRecord(MediaRecorder.AudioSource.MIC, SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT, Math.max(captureMin, 32000));
-        final AudioTrack playback = new AudioTrack(streamType, OUTPUT_RATE,
-                AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(playMin, 9600), AudioTrack.MODE_STREAM);
+        final AudioRecord capture = new AudioRecord(capSource, SAMPLE_RATE,
+                capChannel, AudioFormat.ENCODING_PCM_16BIT, Math.max(captureMin, 32000));
+        android.media.audiofx.AcousticEchoCanceler aec = null;
+        if (p0) {
+            boolean aecOff = new File(FILES_DIR, "p0_no_aec").isFile();
+            try {
+                if (!aecOff && android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
+                    aec = android.media.audiofx.AcousticEchoCanceler.create(capture.getAudioSessionId());
+                    if (aec != null) aec.setEnabled(true);
+                }
+            } catch (Throwable ignored) {}
+            System.out.println("P0_CAPTURE src=VOICE_COMMUNICATION ch=MONO aec="
+                    + (aec != null ? "on" : (aecOff ? "disabled" : "unavailable"))
+                    + " session=" + capture.getAudioSessionId() + " barge_min=" + bargeMin);
+        }
+        final AudioTrack playback = p0
+                ? new AudioTrack(streamType, OUTPUT_RATE, AudioFormat.CHANNEL_OUT_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT, Math.max(playMin, 9600), AudioTrack.MODE_STREAM,
+                        capture.getAudioSessionId())
+                : new AudioTrack(streamType, OUTPUT_RATE, AudioFormat.CHANNEL_OUT_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT, Math.max(playMin, 9600), AudioTrack.MODE_STREAM);
         try { playback.setVolume(1.0f); } catch (Throwable ignored) {}
 
         final double playGain = outGain;
@@ -530,6 +573,9 @@ public final class DoubaoDirectSession {
             int[] bargeFilled = {0};
             double[] bargeGain = {1.0};
             int[] loudBlocks = {0};
+            int[] bargeBlocks = {0};
+            final int step = p0 ? 1 : 2;
+            final double inputGain = p0 ? 1.0 : 12.0;
             while (running.get() && SessionControl.enabled && SystemClock.elapsedRealtime() < deadline) {
                 long now = SystemClock.elapsedRealtime();
                 if (cancelPending.get() && now - cancelStarted.get() > CANCEL_ACK_TIMEOUT_MS) {
@@ -554,15 +600,15 @@ public final class DoubaoDirectSession {
                 int count = capture.read(pcm, 0, pcm.length, AudioRecord.READ_NON_BLOCKING);
                 if (count < 0) throw new IllegalStateException("Capture read failed: " + count);
                 if (count == 0) { SystemClock.sleep(5); continue; }
-                if (count % 2 != 0) throw new IllegalStateException("Incomplete stereo frame");
+                if (!p0 && count % 2 != 0) throw new IllegalStateException("Incomplete stereo frame");
                 boolean bargeActive = voiceInterrupt && SessionControl.engine != null && speaking.get()
                         && !cancelPending.get() && now - lastInterrupt.get() > BARGE_COOLDOWN_MS;
                 if (!bargeActive) { bargeFilled[0] = 0; loudBlocks[0] = 0; }
-                for (int i = 0; i < count; i += 2) {
+                for (int i = 0; i < count; i += step) {
                     double sample = pcm[i];
                     double filtered = alpha * (previousOutput + sample - previousInput);
                     previousInput = sample; previousOutput = filtered;
-                    int amplified = (int) Math.round(filtered * 12.0);
+                    int amplified = (int) Math.round(filtered * inputGain);
                     if (amplified < -32768) amplified = -32768;
                     if (amplified > 32767) amplified = 32767;
                     partial.write(amplified & 0xff);
@@ -573,12 +619,18 @@ public final class DoubaoDirectSession {
                             double hpSumSq = 0;
                             for (int j = 0; j < bargeRaw.length; j++) hpSumSq += bargeRaw[j] * bargeRaw[j];
                             double rms = Math.sqrt(hpSumSq / bargeRaw.length);
-                            if (rms > BARGE_MIN_RMS) {
+                            if (p0Dump && (bargeBlocks[0]++ % 20 == 0)) {
+                                System.out.println("P0_BARGE_RMS rms=" + (int) rms
+                                        + " loud=" + loudBlocks[0] + " min=" + (int) bargeMin);
+                            }
+                            if (rms > bargeMin) {
                                 if (loudBlocks[0] == 0) SessionControl.engine.reset();
-                                double desired = BARGE_TARGET_RMS / rms;
-                                if (desired < 1) desired = 1;
-                                if (desired > 40) desired = 40;
-                                bargeGain[0] += 0.5 * (desired - bargeGain[0]);
+                                if (!p0) {
+                                    double desired = BARGE_TARGET_RMS / rms;
+                                    if (desired < 1) desired = 1;
+                                    if (desired > 40) desired = 40;
+                                    bargeGain[0] += 0.5 * (desired - bargeGain[0]);
+                                }
                                 float[] mono = new float[bargeRaw.length];
                                 for (int j = 0; j < mono.length; j++) {
                                     double v = bargeRaw[j] * bargeGain[0] / 32768.0;
@@ -631,6 +683,7 @@ public final class DoubaoDirectSession {
             SessionControl.clear();
             if (capture.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) capture.stop();
             capture.release();
+            if (aec != null) try { aec.setEnabled(false); aec.release(); } catch (Throwable ignored) {}
             try { playback.stop(); } finally { playback.release(); }
             receiver.join(1000);
         }

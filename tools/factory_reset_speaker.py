@@ -25,6 +25,8 @@ RESET_FILES = [
     "relay_mode",       # restore factory default = direct mode (BYOK, no relay fallback)
     "config_token",     # rotate so any previously opened config page stops working
     "api_websearch",    # optional web search flag
+    "voice_type",       # restore default Vivi 2.0 voice
+    "enable_music",     # restore singing capability to off
 ]
 
 
@@ -97,6 +99,8 @@ def main():
         sys.exit("FAILED: factory default direct mode not restored")
     if status.get("ota_pending"):
         sys.exit("FAILED: OTA install request still pending")
+    if status.get("voice") != "zh_female_vv_jupiter_bigtts" or status.get("enable_music"):
+        sys.exit("FAILED: factory default voice/singing settings not restored")
     print("\nReset OK (单 APK 双模式，已恢复默认端侧直连；必须重新扫码配置 API Key 才能对话，"
           "可在设置页人工切到局域网中转)。")
     print(f"New config URL: {status['url']}")

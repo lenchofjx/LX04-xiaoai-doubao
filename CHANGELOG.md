@@ -2,6 +2,18 @@
 
 本项目的迭代节奏以「实测结论」驱动。每条记录都对应一次真机验证。
 
+## [1.4.6] — 2026-12-25
+
+### 新增
+
+- **配置页音色切换与唱歌开关**：`POST /api/voice` 接受 `voice` 与 `music`，状态新增 `voice` / `enable_music`；预设 S2S 全双工主推音色与中英 / 美式英语音色，并支持自定义复刻音色 ID。偏好存 `files/voice_type` 与 `files/enable_music`，发货重置恢复默认 Vivi 2.0、唱歌关闭。
+- **Seeduplex 全双工唱歌能力**：开启后 `session.create` 携带 `extension.dialog.extra.enable_music=true`；`/api/test` 用当前音色与开关做真实会话往返校验，直连与中转链路均生效（中转随 HELLO 握手帧上报，旧版音箱不带字段时沿用默认音色）。
+
+### 变更
+
+- 1.4.6（版本码 113）已在两台音箱分别验证直连与中转模式下的音色切换与唱歌开关，非法音色 ID 被拒；`/vendor/app/Doubao/Doubao.apk` 与一键刷机包 `vendor.img` 基线同步更新，两份去敏文档升至 v1.4.6。
+- 采集通路 P0 对齐代码随版合入但由 `files/p0_aec` 默认关闭，不影响 1.4.5 既有行为。
+
 ## [1.4.5] — 2026-12-25
 
 ### 修复

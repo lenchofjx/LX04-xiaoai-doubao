@@ -81,6 +81,9 @@ public final class AudioEndpoint {
         out = new DataOutputStream(socket.getOutputStream());
         JSONObject hello = new JSONObject(); hello.put("version",1); hello.put("rate",16000);
         hello.put("channels",2); hello.put("token",cfg.getString("token"));
+        // 音箱设置页的偏好随握手上报；旧版中转服务忽略未知字段，保持兼容。
+        hello.put("voice", ApiKeyStore.voiceType());
+        hello.put("music", ApiKeyStore.musicEnabled());
         send(out, 0, hello.toString().getBytes(StandardCharsets.UTF_8));
         if (in.readUnsignedByte() != 3 || !"ready".equals(new JSONObject(new String(body(in), StandardCharsets.UTF_8)).getString("type")))
             throw new IllegalStateException("Relay did not become ready");

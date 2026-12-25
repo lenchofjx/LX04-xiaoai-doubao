@@ -19,6 +19,11 @@ public final class ApiKeyStore {
     public static File relayFlag() { return new File(dir(), "relay_mode"); }
     public static File tokenFile() { return new File(dir(), "config_token"); }
     public static File websearchFile() { return new File(dir(), "api_websearch"); }
+    public static File voiceFile() { return new File(dir(), "voice_type"); }
+    public static File musicFile() { return new File(dir(), "enable_music"); }
+
+    /** S2S 全双工主推音色（Vivi 2.0），也是出厂默认。 */
+    public static final String DEFAULT_VOICE = "zh_female_vv_jupiter_bigtts";
 
     public static String read() {
         try {
@@ -87,6 +92,43 @@ public final class ApiKeyStore {
     public static boolean websearchEnabled() { return websearchFile().isFile(); }
     public static void setWebsearch(boolean enabled) throws Exception {
         File flag = websearchFile();
+        if (enabled) {
+            if (!flag.isFile()) {
+                try (FileOutputStream out = new FileOutputStream(flag)) { out.write('1'); }
+            }
+        } else flag.delete();
+    }
+
+    /** 音色 ID 合法性：允许官方精品音色、TTS 3.0 音色与复刻音色 ID，拒绝路径与空白。 */
+    public static boolean validVoice(String voice) {
+        return voice != null && voice.matches("[A-Za-z0-9_.-]{3,128}");
+    }
+
+    public static String voiceType() {
+        try {
+            File file = voiceFile();
+            if (!file.isFile()) return DEFAULT_VOICE;
+            byte[] bytes = new byte[256];
+            FileInputStream in = new FileInputStream(file);
+            int n = in.read(bytes);
+            in.close();
+            String value = new String(bytes, 0, Math.max(0, n), StandardCharsets.US_ASCII).trim();
+            return validVoice(value) ? value : DEFAULT_VOICE;
+        } catch (Exception e) { return DEFAULT_VOICE; }
+    }
+
+    public static void setVoiceType(String voice) throws Exception {
+        String trimmed = voice == null ? "" : voice.trim();
+        if (!validVoice(trimmed)) throw new IllegalArgumentException("音色 ID 格式不正确");
+        try (FileOutputStream out = new FileOutputStream(voiceFile())) {
+            out.write(trimmed.getBytes(StandardCharsets.US_ASCII));
+        }
+    }
+
+    /** 唱歌能力开关：仅对 S2S 全双工音色列表内的音色开放。 */
+    public static boolean musicEnabled() { return musicFile().isFile(); }
+    public static void setMusic(boolean enabled) throws Exception {
+        File flag = musicFile();
         if (enabled) {
             if (!flag.isFile()) {
                 try (FileOutputStream out = new FileOutputStream(flag)) { out.write('1'); }

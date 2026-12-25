@@ -177,6 +177,8 @@ public final class ConfigServer {
                 result = clearKey(body).toString().getBytes(StandardCharsets.UTF_8);
             } else if ("POST".equals(method) && "/api/mode".equals(path)) {
                 result = setMode(body).toString().getBytes(StandardCharsets.UTF_8);
+            } else if ("POST".equals(method) && "/api/voice".equals(path)) {
+                result = setVoice(body).toString().getBytes(StandardCharsets.UTF_8);
             } else if ("GET".equals(method) && (PAGE_PATH.equals(path) || "/".equals(path)
                     || "/index.html".equals(path))) {
                 result = page().getBytes(StandardCharsets.UTF_8);
@@ -232,6 +234,8 @@ public final class ConfigServer {
                 .put("mode", ApiKeyStore.modeName())
                 .put("direct_mode", ApiKeyStore.directMode())
                 .put("websearch", ApiKeyStore.websearchEnabled())
+                .put("voice", ApiKeyStore.voiceType())
+                .put("enable_music", ApiKeyStore.musicEnabled())
                 .put("ota_version", OtaClient.version())
                 .put("ota_code", OtaClient.code())
                 .put("ota_pending", OtaClient.pending())
@@ -279,6 +283,27 @@ public final class ConfigServer {
             return statusJson().put("ok", true).put("token", token).put("message", message);
         } catch (Exception e) {
             return error("清除失败：" + e.getClass().getSimpleName());
+        }
+    }
+
+    /** 设置音色与唱歌开关；下次会话生效，凭证与运行模式不变。 */
+    private static JSONObject setVoice(String body) {
+        try {
+            Map<String, String> form = parseQuery(body);
+            String voice = form.containsKey("voice") ? form.get("voice") : new JSONObject(body).optString("voice", "");
+            String musicRaw = form.containsKey("music") ? form.get("music") : new JSONObject(body).optString("music", "");
+            if (!voice.isEmpty() && !ApiKeyStore.validVoice(voice)) return error("音色 ID 格式不正确");
+            boolean music = "1".equals(musicRaw) || "true".equalsIgnoreCase(musicRaw);
+            if (SessionControl.active) SessionControl.request("end");
+            if (!voice.isEmpty()) ApiKeyStore.setVoiceType(voice);
+            if (!musicRaw.isEmpty()) ApiKeyStore.setMusic(music);
+            String message = "已保存音色与唱歌设置，下次对话生效";
+            if (ApiKeyStore.musicEnabled()) {
+                message += "；唱歌仅对 S2S 全双工主推音色开放，可点「测试当前密钥」验证";
+            }
+            return statusJson().put("ok", true).put("message", message);
+        } catch (Exception e) {
+            return error("保存音色失败：" + e.getClass().getSimpleName());
         }
     }
 
@@ -358,10 +383,14 @@ public final class ConfigServer {
                         .put("type", "pcm").put("rate", 16000));
                 JSONObject output = new JSONObject()
                         .put("format", new JSONObject().put("type", "pcm_s16le").put("rate", 24000))
-                        .put("voice", "zh_female_vv_jupiter_bigtts");
+                        .put("voice", ApiKeyStore.voiceType());
                 JSONObject session = new JSONObject().put("model", "1.2.6.1")
                         .put("instructions", "你是豆包。")
                         .put("audio", new JSONObject().put("input", input).put("output", output));
+                if (ApiKeyStore.musicEnabled()) {
+                    session.put("extension", new JSONObject().put("dialog",
+                            new JSONObject().put("extra", new JSONObject().put("enable_music", true))));
+                }
                 ws.sendText(new JSONObject().put("type", "session.create").put("session", session).toString());
             }
             String message;
@@ -430,13 +459,17 @@ public final class ConfigServer {
                 + "input{width:100%;box-sizing:border-box;padding:12px;border-radius:8px;border:1px solid #2e415c;"
                 + "background:#0c1421;color:#e8eef8;font-size:14px;margin:10px 0}"
                 + "input[type=file]{padding:9px}"
+                + "select{width:100%;box-sizing:border-box;padding:12px;border-radius:8px;border:1px solid #2e415c;"
+                + "background:#0c1421;color:#e8eef8;font-size:14px;margin:10px 0}"
+                + "label{display:flex;align-items:center;gap:8px;color:#e8eef8;font-size:14px;margin:10px 0}"
+                + "label input[type=checkbox]{width:auto;margin:0}"
                 + "button{width:100%;padding:12px;border:0;border-radius:8px;background:#1e9c86;color:#fff;font-size:15px}"
                 + "button.alt{background:#243650;margin-top:10px}"
                 + "button.danger{background:#7a3236;margin-top:10px}"
                 + ".row{display:flex;gap:8px;margin:8px 0}"
                 + ".row button{margin:0;font-size:13px;background:#243650}"
                 + ".row button.on{background:#1e9c86}"
-                + "#msg,#otaMsg,#progress{font-size:14px;margin-top:12px;min-height:20px}"
+                + "#msg,#voiceMsg,#otaMsg,#progress{font-size:14px;margin-top:12px;min-height:20px}"
                 + ".ok{color:#83ddc7}.bad{color:#f0a08a}"
                 + "code{background:#0c1421;padding:2px 6px;border-radius:4px;color:#83ddc7}</style>"
                 + "<div class=\"card\"><h1>小爱豆包 · 配置与升级</h1>"
@@ -451,6 +484,14 @@ public final class ConfigServer {
                 + "<button class=\"alt\" onclick=\"test()\">只测试当前密钥</button>"
                 + "<button class=\"danger\" onclick=\"clearKey()\">清除密钥并重置</button>"
                 + "<div id=\"msg\"></div>"
+                + "<h2>音色与唱歌能力</h2>"
+                + "<p>选择豆包播报音色；开启唱歌后，可让豆包唱歌（仅 S2S 全双工主推音色支持，"
+                + "唱歌会更消耗免费额度）。保存后下次对话生效。</p>"
+                + "<select id=\"voice\"></select>"
+                + "<input id=\"voiceCustom\" placeholder=\"自定义音色 ID（复刻音色 / 其他官方音色）\" autocomplete=\"off\" style=\"display:none\">"
+                + "<label><input id=\"music\" type=\"checkbox\"> 开启唱歌能力（enable_music）</label>"
+                + "<button onclick=\"saveVoice()\">保存音色与唱歌设置</button>"
+                + "<div id=\"voiceMsg\"></div>"
                 + "<h2>手动升级固件</h2>"
                 + "<p>选择已签名的 APK 文件上传，音箱校验签名与版本后静默安装，约 30 秒自动重启服务。"
                 + "不会自动联网检测更新。</p>"
@@ -460,6 +501,19 @@ public final class ConfigServer {
                 + "<p style=\"margin-top:20px;font-size:12px\">开通步骤：火山引擎控制台 → 实名认证 → 开通「端到端实时语音」→ API Key 管理创建密钥。</p>"
                 + "</div><script>"
                 + "var t=" + JSONObject.quote(ApiKeyStore.configToken()) + ";"
+                + "var VOICES=["
+                + "['zh_female_vv_jupiter_bigtts','Vivi 2.0 · 活泼女声（默认，支持唱歌）'],"
+                + "['zh_female_xiaohe_jupiter_bigtts','小何 2.0 · 甜美女声（支持唱歌）'],"
+                + "['zh_male_yunzhou_jupiter_bigtts','云舟 2.0 · 清爽男声（支持唱歌）'],"
+                + "['zh_male_xiaotian_jupiter_bigtts','小天 2.0 · 磁性男声（支持唱歌）'],"
+                + "['zh_female_vv_uranus_bigtts','Vivi 2.0 · 通用中英音色'],"
+                + "['multi_male_tim_v3_uranus_bigtts','Tim 3.0 · 美式英语男声'],"
+                + "['multi_female_dacey_v3_uranus_bigtts','Dacey 3.0 · 美式英语女声'],"
+                + "['__custom__','自定义音色 ID（复刻 / 其他官方音色）']];"
+                + "var sel=document.getElementById('voice');"
+                + "VOICES.forEach(function(v){var o=document.createElement('option');o.value=v[0];o.textContent=v[1];sel.appendChild(o);});"
+                + "sel.onchange=function(){document.getElementById('voiceCustom').style.display="
+                + "sel.value==='__custom__'?'':'none';};"
                 + "function api(path,data){return fetch(path+'?t='+encodeURIComponent(t),"
                 + "{method:data?'POST':'GET',headers:data?{'Content-Type':'application/x-www-form-urlencoded'}:{},"
                 + "body:data?new URLSearchParams(data):undefined}).then(r=>r.json())}"
@@ -469,6 +523,12 @@ public final class ConfigServer {
                 + "document.getElementById('ver').textContent=d.ota_version+(d.ota_pending?'（安装中）':'');"
                 + "document.getElementById('mDirect').className=d.direct_mode?'on':'';"
                 + "document.getElementById('mRelay').className=d.direct_mode?'':'on';"
+                + "var v=d.voice||'zh_female_vv_jupiter_bigtts';"
+                + "var known=VOICES.some(function(x){return x[0]===v;});"
+                + "sel.value=known?v:'__custom__';"
+                + "document.getElementById('voiceCustom').value=known?'':v;"
+                + "document.getElementById('voiceCustom').style.display=known?'none':'';"
+                + "document.getElementById('music').checked=!!d.enable_music;"
                 + "})}"
                 + "function show(d,id){var m=document.getElementById(id||'msg');m.textContent=d.message||'';"
                 + "m.className=d.ok?'ok':'bad';load()}"
@@ -479,6 +539,11 @@ public final class ConfigServer {
                 + "function test(){api('/api/test',{}).then(d=>show(d)).catch(e=>show({ok:false,message:'请求失败'}))}"
                 + "function setMode(mode){api('/api/mode',{mode:mode}).then(d=>show(d))"
                 + ".catch(e=>show({ok:false,message:'请求失败'}))}"
+                + "function saveVoice(){var v=sel.value;"
+                + "if(v==='__custom__')v=document.getElementById('voiceCustom').value.trim();"
+                + "if(!v){show({ok:false,message:'请输入自定义音色 ID'},'voiceMsg');return;}"
+                + "api('/api/voice',{voice:v,music:document.getElementById('music').checked?'1':'0'})"
+                + ".then(d=>show(d,'voiceMsg')).catch(e=>show({ok:false,message:'请求失败'},'voiceMsg'))}"
                 + "function clearKey(){if(!confirm('确定清除本机 API Key 并重置配置访问令牌？\\n清除后需重新扫码打开配置页，旧页面将失效。'))return;"
                 + "api('/api/clear',{}).then(function(d){show(d);"
                 + "if(d.ok&&d.token){t=d.token;"
