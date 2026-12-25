@@ -52,6 +52,14 @@ public final class AudioEndpoint {
     }
     public static void run(String[] args) throws Exception {
         if (args.length != 1) throw new IllegalArgumentException("Session config required");
+        // 单 APK 双模式：默认端侧直连（BYOK），无 Key 不自动回退中转，必须重新配置；
+        // 在设置页人工切到「局域网中转」才走下面的中转通路。
+        if (ApiKeyStore.directMode()) {
+            if (!ApiKeyStore.validFormat(ApiKeyStore.read()))
+                throw new IllegalStateException("API_KEY_MISSING");
+            DoubaoDirectSession.run(args);
+            return;
+        }
         JSONObject cfg = config(args[0]); int seconds = cfg.getInt("seconds");
         String host = cfg.getString("host");
         if (!host.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")) throw new IllegalArgumentException("IPv4 address required");
@@ -86,16 +94,48 @@ public final class AudioEndpoint {
         if (captureMin <= 0 || playMin <= 0) throw new IllegalStateException("Audio format unavailable");
         final AudioRecord capture = new AudioRecord(MediaRecorder.AudioSource.MIC,16000,
                 AudioFormat.CHANNEL_IN_STEREO,AudioFormat.ENCODING_PCM_16BIT,Math.max(captureMin,32000));
-        // 【2026-12-12 音量】小爱/小智在同样系统音量下明显更响，两个原因叠加：
-        //  1) 下面那段 PCM 一直乘 0.5 —— 等于恒定 −6 dB 数字衰减（当初为了防削波加的）；
-        //  2) 走 STREAM_MUSIC（媒体音量），本机 media 音量档位只有 12/20。
-        // 现在把数字增益提到 0.95（+5.6 dB），并显式 setVolume(1.0)。
-        // 仍然偏小的话，可以 touch 一个 use_voice_call_stream 标记走通话流（音量档位独立）。
-        boolean useCallStream=new java.io.File("/data/data/local.lx04.doubao.screen/files/use_voice_call_stream").isFile();
-        int streamType=useCallStream?android.media.AudioManager.STREAM_VOICE_CALL:AudioManager.STREAM_MUSIC;
+        // 【2026-12-16 音量重塑】用户反馈「豆包比小爱和其他音频都小，印象上要调到 80 左右才合适」。
+        // 实测根因（dumpsys media.audio_flinger 的 "Stream volumes in dB"）：
+        //   stream 3 = STREAM_MUSIC，被 ROM 施加固定衰减 —— 209 在 16/20 档是 −6 dB，
+        //   250 在 10/20 档是 −18 dB；而 stream 0 = STREAM_VOICE_CALL 两台都是 0 dB。
+        //   小爱之所以响，是它走 mdspeech 的 DSP 通道，整个绕过 Android 混音器，不吃这个衰减。
+        // 所以播放改走 STREAM_VOICE_CALL（0 dB 衰减），并把数字增益从 0.95 提到 1.0。
+        // 两条流都单独调好了 setVolume(1.0)，track 侧增益不吃亏。
+        //
+        // 兜底开关（都不建文件 = 用默认 VOICE_CALL）：
+        //   files/use_music_stream      -> 退回 STREAM_MUSIC（万一 VOICE_CALL 在本机被路由到听筒/无声）
+        //   files/out_gain              -> 数字增益倍数文本，如 "1.0" / "1.3" / "1.6"，默认 1.0
+        // 增益是线性倍数，作用在解码后的 PCM 上；超过 1.0 时按软拐点限幅防削波，
+        // 所以调大不会出现刺耳的方波失真，只会更响、动态略收。
+        File filesDir=new File("/data/data/local.lx04.doubao.screen/files");
+        boolean useMusicStream=new File(filesDir,"use_music_stream").isFile();
+        int streamType=useMusicStream?AudioManager.STREAM_MUSIC:AudioManager.STREAM_VOICE_CALL;
+        double outGain=1.0;
+        try{
+            File gf=new File(filesDir,"out_gain");
+            if(gf.isFile()){
+                String s;
+                try(java.io.BufferedReader r=new java.io.BufferedReader(
+                        new java.io.InputStreamReader(new FileInputStream(gf),StandardCharsets.UTF_8))){
+                    s=r.readLine();
+                }
+                if(s!=null){
+                    double v=Double.parseDouble(s.trim());
+                    if(v>0.1&&v<=4.0)outGain=v;
+                }
+            }
+        }catch(Throwable ignored){}
+        final double PLAY_GAIN=outGain;
+        System.out.println("OUT_CFG stream="+(useMusicStream?"MUSIC":"VOICE_CALL")+" gain="+PLAY_GAIN);
+        // 音量档位不在这里设：本 APK 没有 MODIFY_AUDIO_SETTINGS 权限，setStreamVolume 会被拒。
+        // 改由守护脚本 doubao_toggle.sh 在「切入豆包模式」时用 shell 域的 media volume 抬到 16/20
+        // （实测小爱会自己把档位改回 9~10，所以每次切入都补一次）。
         final AudioTrack playback = new AudioTrack(streamType,24000,
                 AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT,Math.max(playMin,9600),AudioTrack.MODE_STREAM);
         try {playback.setVolume(1.0f);} catch(Throwable ignored) {}
+        // VOICE_CALL 流如果被系统按通话路由处理，理论上可能走听筒。但 LX04 是纯扬声器设备
+        // （无听筒硬件），而且强行 setSpeakerphoneOn(true) 会改动全局通话路由、可能反向干扰
+        // 采集侧，风险大于收益，所以这里不做任何路由干预 —— 靠 OUT_CFG 日志 + 实测音量验证。
         final AtomicBoolean running = new AtomicBoolean(true);
         final AtomicBoolean discard = new AtomicBoolean(false);
         final AtomicLong framesWritten = new AtomicLong();
@@ -113,7 +153,12 @@ public final class AudioEndpoint {
                             short[] pcm = new short[bytes.length / 2];
                             for (int i=0;i<pcm.length;i++) {
                                 short value = (short)((bytes[2*i]&255) | ((bytes[2*i+1]&255)<<8));
-                                pcm[i] = (short)(value * 0.95);
+                                // 线性增益 + 软拐点限幅（见 OUT_CFG 注释）。
+                                // 限幅从 0.80 满幅开始压缩，保留 20% 余量，避免整数溢出成反相尖刺。
+                                double v=value*PLAY_GAIN;
+                                if(v>26214){v=26214+(v-26214)*0.15;if(v>32767)v=32767;}
+                                else if(v<-26214){v=-26214+(v+26214)*0.15;if(v<-32768)v=-32768;}
+                                pcm[i]=(short)v;
                             }
                             int offset = 0;
                             while (offset < pcm.length && running.get()) {

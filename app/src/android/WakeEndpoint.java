@@ -525,6 +525,14 @@ public final class WakeEndpoint {
                         if(!SessionControl.paused) writeRequest(reqExt,reqInt,"xiaoai"); // 兜底重发，幂等
                         continue;
                     }
+                    // 端侧直连模式下 Key 未配置：直接拉起设置抽屉扫码，不起会话、不报连接异常；
+                    // 中转模式不需要 Key，照常连中转。
+                    if(ApiKeyStore.directMode() && !ApiKeyStore.validFormat(ApiKeyStore.read())) {
+                        System.out.println("DIRECT_NEED_KEY");
+                        UiBridge.needKey();
+                        SystemClock.sleep(1500);
+                        continue;
+                    }
                     try {AudioEndpoint.run(new String[]{config});}
                     catch(Exception e) {System.out.println("SESSION_FAILED "+e.getClass().getSimpleName());UiBridge.state("error",false,false);}
                     SessionControl.clear();SystemClock.sleep(500);

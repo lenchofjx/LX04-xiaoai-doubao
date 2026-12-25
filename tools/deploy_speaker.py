@@ -12,7 +12,7 @@ remembering a sequence of adb commands:
   5. start the foreground service and check it actually holds the microphone
 
 Usage:
-    python tools/deploy_speaker.py --target 192.168.123.249 --source 21065/B9S947221
+    python tools/deploy_speaker.py --target <SPEAKER-IP>:5555 --source <USB-SERIAL>
 
 Both --target and --source are adb serials (`adb devices` output). --source is
 the already-working speaker; only its service-config.json is read.

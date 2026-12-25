@@ -2,6 +2,36 @@
 
 本项目的迭代节奏以「实测结论」驱动。每条记录都对应一次真机验证。
 
+## [1.3.0] — 2026-12-25
+
+### 新增
+
+- **BYOK 单 APK 双模式**：默认端侧直连火山引擎 Seeduplex（买家自带 Key，不经卖家凭证或云中转），
+  可选局域网中转，设置页人工切换；`files/relay_mode` 存在与否决定模式，清 Key 不改模式。
+- **8080 扫码配置页**：ZXing 二维码 + 随机 token 鉴权（无 token 403）；支持 Key 保存与自检、
+  清除并轮换 token、运行模式切换、APK 手动上传升级。UI 方案 A 常驻按钮 6→3。
+- **手动 OTA**：配置页人工上传 APK，校验同签名与 `assets/ota_version.txt`（`name|code|min_code`）
+  防降级，root 守护 30s watchdog 静默 `pm install -r`；移除后台自动检测。
+- **发货重置与运维工具**：`tools/factory_reset_speaker.py`（支持 IP / USB 串口）、
+  `tools/deploy_lx04.py`（`--system-app` / `--apk-only` / `--check`）、`tools/set_volume.py`。
+- **系统应用化与一键刷机包**：`/vendor/app/Doubao/Doubao.apk` + 4 个守护文件；
+  定制 `vendor.img` 含系统应用与守护脚本、裁剪停用系统应用、不含任何凭证。
+
+### 修复
+
+- **直连字幕与多轮对话**：修复 `responseId` 过早 retired 导致文字停在「正在组织回答」，
+  以及 unmute 早于播放完成、flush 后播放头基准未归零导致第二轮失声。
+- **Android 8.1 TLS/WS 假通**：手写 SSLSocket 握手成功但服务端不回 `session.create`，
+  改用 OkHttp 3.14.9 + Okio 1.17.2。
+- **输出音量偏小**：播报改走 `STREAM_VOICE_CALL`（恒 0 dB），`raise_volume()` 每次切入补音量基准
+  抵消小爱改档位，`out_gain` 软拐点限幅防削波。
+- **系统应用 OTA**：shell SELinux 域禁止 remount `/vendor`，改走标准 `pm install -r`；
+  去掉 `pm path` 对 `base.apk` 后缀的依赖；PID 文件写入 5 次重试。
+
+### 文档
+
+- 改造总结报告与最终改造方案同步更新至 v1.3（去敏版），并同步飞书云文档。
+
 ## [0.2.0] — 2026-12-10
 
 ### 新增

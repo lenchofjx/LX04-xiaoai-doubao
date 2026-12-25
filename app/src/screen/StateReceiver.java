@@ -10,6 +10,8 @@ public final class StateReceiver extends BroadcastReceiver {
     static String state="standby",user="",assistant="";
     static String previousUser="",previousAssistant="",previousStatus="",session="",currentId="";
     static ConversationActivity visible;
+    /** 冷启动场景下界面还没创建，先记下「需要直接展开设置抽屉」，onCreate 时消费。 */
+    static boolean pendingOpenSettings;
     @Override public void onReceive(Context context,Intent intent) {
         String raw=intent.getStringExtra("payload");
         if(raw==null || raw.length()>24000)return;
@@ -66,6 +68,10 @@ public final class StateReceiver extends BroadcastReceiver {
             if(visible!=null)visible.render();
             if(data.optBoolean("show",false))context.startActivity(new Intent(context,ConversationActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_SINGLE_TOP));
+            if(data.optBoolean("open_settings",false)) {
+                if(visible!=null)visible.openSettings();
+                else pendingOpenSettings=true;
+            }
         } catch(Exception ignored) { }
     }
     private static String limit(String value,int max,boolean tail) {

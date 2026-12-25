@@ -1,0 +1,124 @@
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+
+/** Buyer-supplied Volcano Engine key, kept on the speaker only. Never logged. */
+public final class ApiKeyStore {
+    private static final SecureRandom RANDOM = new SecureRandom();
+
+    private static File dir() {
+        if (PcmPlayer.appContext == null) throw new IllegalStateException("App context unavailable");
+        return PcmPlayer.appContext.getFilesDir();
+    }
+
+    public static File keyFile() { return new File(dir(), "api_key"); }
+    public static File directFlag() { return new File(dir(), "direct_mode"); }
+    /** 存在即表示「局域网中转模式」；不存在（默认）即「端侧直连模式」。 */
+    public static File relayFlag() { return new File(dir(), "relay_mode"); }
+    public static File tokenFile() { return new File(dir(), "config_token"); }
+    public static File websearchFile() { return new File(dir(), "api_websearch"); }
+
+    public static String read() {
+        try {
+            File file = keyFile();
+            if (!file.isFile()) return "";
+            byte[] bytes = new byte[(int) Math.min(4096, file.length())];
+            FileInputStream in = new FileInputStream(file);
+            int n = in.read(bytes);
+            in.close();
+            return new String(bytes, 0, Math.max(0, n), StandardCharsets.UTF_8).trim();
+        } catch (Exception e) { return ""; }
+    }
+
+    public static boolean validFormat(String key) {
+        if (key == null) return false;
+        String trimmed = key.trim();
+        return trimmed.length() >= 16 && trimmed.length() <= 512
+                && !trimmed.isEmpty() && !trimmed.matches(".*\\s+.*");
+    }
+
+    public static void save(String key) throws Exception {
+        String trimmed = key == null ? "" : key.trim();
+        if (!validFormat(trimmed)) throw new IllegalArgumentException("Key 格式不正确");
+        File file = keyFile();
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            out.write(trimmed.getBytes(StandardCharsets.UTF_8));
+        }
+        file.setReadable(false, false);
+        file.setReadable(true, true);
+        file.setWritable(false, false);
+        file.setWritable(true, true);
+    }
+
+    /** 只清 Key，不动运行模式：直连模式下清完仍留在直连，必须重新扫码配置才能对话。 */
+    public static void clear() {
+        keyFile().delete();
+        directFlag().delete();   // 兼容旧标记；当前模式由 relay_mode 决定
+        websearchFile().delete();
+    }
+
+    /** Rotate the LAN config token so any previously shown QR/link stops working. */
+    public static String resetToken() {
+        tokenFile().delete();
+        return configToken();
+    }
+
+    /** 单 APK 双模式：默认端侧直连；files/relay_mode 存在时切到局域网中转。 */
+    public static boolean directMode() { return !relayFlag().isFile(); }
+    public static String modeName() { return directMode() ? "direct" : "relay"; }
+    public static void setDirectMode(boolean enabled) throws Exception {
+        File relay = relayFlag();
+        File flag = directFlag();
+        if (enabled) {
+            relay.delete();
+            if (!flag.isFile()) {
+                try (FileOutputStream out = new FileOutputStream(flag)) { out.write('1'); }
+            }
+        } else {
+            flag.delete();
+            if (!relay.isFile()) {
+                try (FileOutputStream out = new FileOutputStream(relay)) { out.write('1'); }
+            }
+        }
+    }
+
+    public static boolean websearchEnabled() { return websearchFile().isFile(); }
+    public static void setWebsearch(boolean enabled) throws Exception {
+        File flag = websearchFile();
+        if (enabled) {
+            if (!flag.isFile()) {
+                try (FileOutputStream out = new FileOutputStream(flag)) { out.write('1'); }
+            }
+        } else flag.delete();
+    }
+
+    public static String mask(String key) {
+        if (key == null || key.isEmpty()) return "未配置";
+        if (key.length() <= 8) return "****";
+        return key.substring(0, 4) + "****" + key.substring(key.length() - 4);
+    }
+
+    public static String configToken() {
+        File file = tokenFile();
+        if (file.isFile()) {
+            try {
+                byte[] bytes = new byte[64];
+                FileInputStream in = new FileInputStream(file);
+                int n = in.read(bytes);
+                in.close();
+                String value = new String(bytes, 0, Math.max(0, n), StandardCharsets.US_ASCII).trim();
+                if (value.length() >= 16) return value;
+            } catch (Exception ignored) {}
+        }
+        byte[] raw = new byte[12];
+        RANDOM.nextBytes(raw);
+        String value = android.util.Base64.encodeToString(raw,
+                android.util.Base64.NO_WRAP | android.util.Base64.URL_SAFE);
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            out.write(value.getBytes(StandardCharsets.US_ASCII));
+        } catch (Exception ignored) {}
+        return value;
+    }
+}

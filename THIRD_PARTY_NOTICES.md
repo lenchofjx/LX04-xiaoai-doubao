@@ -10,6 +10,8 @@ The MIT license in this repository applies to the project's own code, not to thi
 - ONNX Runtime 1.27.1: MIT plus its third-party notices. Runtime comes from the pinned sherpa-onnx Android distribution; license texts are from Microsoft.ML.OnnxRuntime 1.27.1 on official NuGet (provenance in `licenses/onnxruntime-provenance.txt`).
 - sherpa-onnx dependencies: kaldi-native-fbank / kissfft, kaldi-decoder / kaldifst / OpenFst, simple-sentencepiece, Eigen, nlohmann JSON. Their original license and notice files are retained under `licenses/`. These include Apache-2.0, BSD, MIT and MPL-2.0 terms; they are not relicensed under the project MIT license. Eigen source is available from the upstream archive referenced in `licenses/README.md`.
 - Android NDK r28c `libc++_shared.so`: LLVM / libc++ licenses and exceptions, with the NDK notices retained under `licenses/`.
+- [ZXing core 3.5.3](https://github.com/zxing/zxing), Apache-2.0, used only to render the on-screen configuration QR code (`licenses/zxing-core-Apache-2.0.txt`).
+- [OkHttp 3.14.9](https://square.github.io/okhttp/) and [Okio 1.17.2](https://square.github.io/okio/), Apache-2.0, used for the buyer-key direct WSS transport (`licenses/okhttp-Apache-2.0.txt`, `licenses/okio-Apache-2.0.txt`).
 
 The same `licenses/` texts and this notice are embedded in the APK under `assets/licenses/` and included in the installation bundle. No upstream vendor firmware or device-unlock tools are included.
 

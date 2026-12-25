@@ -20,6 +20,14 @@ public final class UiBridge {
             update(payload);
         } catch(Exception ignored) { }
     }
+    /** 标准直连版：唤醒时未配置 API Key，拉起对话页并直接打开设置抽屉（二维码）。 */
+    public static void needKey() {
+        try {
+            update(new JSONObject().put("state", "need_key").put("show", true)
+                    .put("open_settings", true).put("reset_current", true)
+                    .put("user", "").put("assistant", ""));
+        } catch (Exception ignored) { }
+    }
     /** 模式真正切换完成的信号（PAUSE=已让出麦克风/小爱模式，RESUME=已拿回麦克风/豆包模式）。
      *  界面用它做收尾（回桌面）和「已切换到豆包」的浮动提示——比按钮点击更可信。
      *  public：VoiceService 在另一个包里，只能通过反射调用（getMethod 只认 public）。 */

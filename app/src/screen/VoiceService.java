@@ -82,6 +82,7 @@ public final class VoiceService extends Service {
                     if(reqExtDir!=null)reqExtDir.mkdirs();
                     File reqExt=reqExtDir==null?null:new File(reqExtDir,"doubao_switch.req");
                     Class.forName("PcmPlayer").getMethod("initialize",android.content.Context.class).invoke(null,this);
+                    Class.forName("ConfigServer").getMethod("start").invoke(null);
                     Class.forName("WakeEndpoint").getMethod("runForever",String.class,String.class,String.class,String.class,String.class)
                         .invoke(null,model.getAbsolutePath(),config.getAbsolutePath(),switchModel.getAbsolutePath(),
                                 reqExt==null?"":reqExt.getAbsolutePath(),reqInt.getAbsolutePath());

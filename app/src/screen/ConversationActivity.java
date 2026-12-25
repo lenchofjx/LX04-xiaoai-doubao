@@ -11,6 +11,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.ScrollView;
@@ -22,9 +23,13 @@ public final class ConversationActivity extends Activity {
     TextView hint;
     LinearLayout previousBox,currentBox;
     ScrollView scroll;
-    /** 【2026-12-11】唤醒词选择面板：点顶栏「唤醒词」展开，选中后自动收起。 */
+    /** 【2026-12-11】唤醒词选择面板：位于设置抽屉内，选中后自动收起抽屉。 */
     LinearLayout wakePanel;
     TextView wakePanelTitle;
+    /** 方案 A 设置抽屉：收纳全部次要入口，顶栏只留一个「设置」。 */
+    LinearLayout settingsOverlay;
+    TextView keyStatus, configUrlView, selfTestResult, modeDirect, modeRelay;
+    ImageView qrImage;
     /** 灵敏度五档按钮，选中态要高亮，所以留着引用重建。 */
     LinearLayout sensitivityRow;
     String renderedTurn="";
@@ -91,12 +96,63 @@ public final class ConversationActivity extends Activity {
     void backToKids() {
         if(!HomeReturn.goKids(this))showHint("没找到儿童桌面");
     }
-    /** 【2026-12-11】唤醒词面板的展开/收起。 */
-    private void toggleWakePanel() {
-        if(wakePanel==null)return;
-        boolean visible=wakePanel.getVisibility()==View.VISIBLE;
-        wakePanel.setVisibility(visible?View.GONE:View.VISIBLE);
-        if(!visible)refreshWakePanel();
+    private static Object callDefault(String cls,String method,Class<?>[] types,Object... args) {
+        try {return Class.forName(cls).getMethod(method,types).invoke(null,args);}
+        catch(Throwable e){return null;}
+    }
+    /** 单 APK 双模式：默认端侧直连；files/relay_mode 存在即为局域网中转。 */
+    private boolean directMode() {
+        return Boolean.TRUE.equals(callDefault("ApiKeyStore","directMode",new Class<?>[0]));
+    }
+    private void applyMode(boolean direct) {
+        callDefault("ApiKeyStore","setDirectMode",new Class<?>[]{boolean.class},direct);
+        showHint(direct?(keyConfigured()?"已切到端侧直连":"已切到端侧直连 · 请扫码配置 API Key")
+                       :"已切到局域网中转模式");
+        refreshSettings();
+        render();
+    }
+    private boolean keyConfigured() {
+        String key=(String)callDefault("ApiKeyStore","read",new Class<?>[0]);
+        return Boolean.TRUE.equals(callDefault("ApiKeyStore","validFormat",new Class<?>[]{String.class},key));
+    }
+    /** 方案 A：打开/关闭设置抽屉，刷新 Key 状态与配 Key 二维码。 */
+    public void openSettings() {
+        if(settingsOverlay==null)return;
+        settingsOverlay.setVisibility(View.VISIBLE);
+        refreshSettings();
+    }
+    private void closeSettings() {
+        if(settingsOverlay!=null)settingsOverlay.setVisibility(View.GONE);
+    }
+    private void refreshSettings() {
+        refreshWakePanel();
+        String key=(String)callDefault("ApiKeyStore","read",new Class<?>[0]);
+        Boolean valid=(Boolean)callDefault("ApiKeyStore","validFormat",new Class<?>[]{String.class},key);
+        Boolean direct=(Boolean)callDefault("ApiKeyStore","directMode",new Class<?>[0]);
+        boolean configured=Boolean.TRUE.equals(valid);
+        boolean isDirect=Boolean.TRUE.equals(direct);
+        if(keyStatus!=null) {
+            String masked=configured?(String)callDefault("ApiKeyStore","mask",new Class<?>[]{String.class},key):"未配置";
+            String suffix=isDirect?" · 端侧直连":" · 中转模式";
+            String empty=isDirect?"未配置 · 请扫码填写自己的 API Key（否则无法对话）":"未配置 · 当前为中转模式，可扫码启用直连";
+            keyStatus.setText(configured?(masked+suffix):empty);
+            keyStatus.setTextColor(Color.parseColor((configured||!isDirect)?"#83DDC7":"#D7B47B"));
+        }
+        refreshModeRow(isDirect);
+        String url=(String)callDefault("ConfigServer","configUrl",new Class<?>[0]);
+        if(configUrlView!=null&&url!=null)configUrlView.setText(url);
+        try {
+            android.graphics.Bitmap bitmap=(android.graphics.Bitmap)callDefault("ConfigServer","qrBitmap",new Class<?>[0]);
+            if(qrImage!=null)qrImage.setImageBitmap(bitmap);
+        } catch(Throwable ignored) {}
+    }
+    /** 高亮当前运行模式（端侧直连 / 局域网中转）。 */
+    private void refreshModeRow(boolean isDirect) {
+        if(modeDirect==null||modeRelay==null)return;
+        modeDirect.setTextColor(Color.parseColor(isDirect?"#0C1421":"#C3D0E2"));
+        modeDirect.setBackground(card(isDirect?"#1E9C86":"#1B293D"));
+        modeRelay.setTextColor(Color.parseColor(isDirect?"#C3D0E2":"#0C1421"));
+        modeRelay.setBackground(card(isDirect?"#1B293D":"#1E9C86"));
     }
     /** 重画面板：标出当前生效的唤醒词。 */
     private void refreshWakePanel() {
@@ -168,7 +224,7 @@ public final class ConversationActivity extends Activity {
         WakeWords.Choice choice=WakeWords.byId(id);
         if(choice.id.equals(WakeWords.currentId(getFilesDir()))) {
             showHint("当前已经是「"+choice.label+"」");
-            toggleWakePanel();
+            closeSettings();
             return;
         }
         // 先落盘：即使服务没起来（进程被杀），下次启动也会用新词表。
@@ -185,14 +241,14 @@ public final class ConversationActivity extends Activity {
         } catch(Throwable e) {
             showHint("已保存「"+choice.label+"」· 服务重启后生效");
         }
-        toggleWakePanel();
+        closeSettings();
         refreshWakePanel();
     }
     /** 「测试唤醒词」：请求服务跑一个只判不唤醒的窗口，之后轮询结果文件。
      *  为什么不在这里自己开麦克风：待机循环正握着麦克风，且只有这样才用得上
      *  同一条音源、同一套前端、同一个引擎，测出来的召回才等价于真机。 */
     private void runWakeSelfTest() {
-        toggleWakePanel();
+        closeSettings();
         showHint("请说唤醒词 · 4 秒");
         try {
             Intent intent=new Intent(this,VoiceService.class);
@@ -287,6 +343,93 @@ public final class ConversationActivity extends Activity {
         LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);params.topMargin=dp(top);parent.addView(view,params);
     }
     private void setText(TextView view,String value) {if(!view.getText().toString().equals(value))view.setText(value);}
+    /** 方案 A 设置抽屉：AI Key 二维码配置 + 唤醒设置 + 模式切换。 */
+    private LinearLayout buildSettingsOverlay() {
+        LinearLayout page=new LinearLayout(this);page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(Color.parseColor("#0C1421"));page.setPadding(dp(16),dp(10),dp(16),dp(10));
+        LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView back=button("‹ 返回","");back.setTextColor(Color.parseColor("#B9C8DC"));
+        back.setOnClickListener(v->closeSettings());
+        top.addView(back);
+        TextView title=text("设置",18,"#F2F5FB");title.setTypeface(null,Typeface.BOLD);
+        LinearLayout.LayoutParams tp=new LinearLayout.LayoutParams(0,-2,1);tp.leftMargin=dp(12);
+        top.addView(title,tp);
+        page.addView(top,new LinearLayout.LayoutParams(-1,dp(36)));
+
+        ScrollView scroller=new ScrollView(this);
+        LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(2),dp(8),dp(2),dp(8));
+
+        LinearLayout ai=new LinearLayout(this);ai.setOrientation(LinearLayout.VERTICAL);
+        ai.setPadding(dp(12),dp(10),dp(12),dp(10));ai.setBackground(card("#162131"));
+        TextView aiTitle=text("AI 服务 · 连接豆包",13,"#83DDC7");aiTitle.setTypeface(null,Typeface.BOLD);
+        ai.addView(aiTitle);
+        keyStatus=text("",12,"#D7B47B");line(ai,keyStatus,6);
+        LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);
+        qrImage=new ImageView(this);
+        row.addView(qrImage,new LinearLayout.LayoutParams(dp(120),dp(120)));
+        TextView guide=text("手机扫码，或电脑浏览器打开下方地址，填写你自己的火山引擎 API Key、"
+            +"人工切换运行模式或上传 APK 手动升级。直连模式下清除密钥后需重新扫码配置。",12,"#C3D0E2");
+        guide.setLineSpacing(dp(2),1);
+        LinearLayout.LayoutParams gp=new LinearLayout.LayoutParams(0,-2,1);gp.leftMargin=dp(12);
+        row.addView(guide,gp);
+        LinearLayout.LayoutParams rowParams=new LinearLayout.LayoutParams(-1,-2);rowParams.topMargin=dp(8);
+        ai.addView(row,rowParams);
+        configUrlView=text("",11,"#83DDC7");configUrlView.setTextIsSelectable(true);
+        configUrlView.setSingleLine(true);configUrlView.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        line(ai,configUrlView,6);
+        selfTestResult=text("",11,"#9FB0C4");line(ai,selfTestResult,4);
+        TextView testKey=button("检测密钥是否可用","");
+        testKey.setOnClickListener(v->{
+            selfTestResult.setText("正在连接豆包…");
+            new Thread(()->{
+                final String result=(String)callDefault("ConfigServer","verify",
+                    new Class<?>[]{String.class},"");
+                runOnUiThread(()->{selfTestResult.setText(result==null?"检测失败":result);refreshSettings();});
+            }).start();
+        });
+        LinearLayout.LayoutParams tkParams=new LinearLayout.LayoutParams(-1,-2);tkParams.topMargin=dp(6);
+        ai.addView(testKey,tkParams);
+
+        TextView modeTitle=text("运行模式（人工切换）",12,"#83DDC7");
+        LinearLayout.LayoutParams mtParams=new LinearLayout.LayoutParams(-1,-2);mtParams.topMargin=dp(10);
+        ai.addView(modeTitle,mtParams);
+        LinearLayout modeRow=new LinearLayout(this);modeRow.setGravity(Gravity.CENTER_VERTICAL);
+        modeDirect=text("端侧直连（BYOK）",12,"#C3D0E2");
+        modeDirect.setGravity(Gravity.CENTER);modeDirect.setPadding(dp(6),dp(8),dp(6),dp(8));
+        modeDirect.setOnClickListener(v->applyMode(true));
+        modeRelay=text("局域网中转",12,"#C3D0E2");
+        modeRelay.setGravity(Gravity.CENTER);modeRelay.setPadding(dp(6),dp(8),dp(6),dp(8));
+        modeRelay.setOnClickListener(v->applyMode(false));
+        modeRow.addView(modeDirect,new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout.LayoutParams mrParams=new LinearLayout.LayoutParams(0,-2,1);mrParams.leftMargin=dp(6);
+        modeRow.addView(modeRelay,mrParams);
+        LinearLayout.LayoutParams mrowParams=new LinearLayout.LayoutParams(-1,-2);mrowParams.topMargin=dp(6);
+        ai.addView(modeRow,mrowParams);
+        body.addView(ai);
+
+        TextView wakeTitle=text("唤醒设置",13,"#83DDC7");wakeTitle.setTypeface(null,Typeface.BOLD);
+        LinearLayout.LayoutParams wtParams=new LinearLayout.LayoutParams(-1,-2);wtParams.topMargin=dp(10);
+        body.addView(wakeTitle,wtParams);
+        body.addView(wakePanel,new LinearLayout.LayoutParams(-1,-2));
+
+        LinearLayout modes=new LinearLayout(this);modes.setGravity(Gravity.CENTER_VERTICAL);
+        TextView toXiaoai=button("回到小爱","");toXiaoai.setOnClickListener(v->{closeSettings();switchToXiaoai();});
+        modes.addView(toXiaoai,new LinearLayout.LayoutParams(0,-2,1));
+        TextView toDoubao=button("切到豆包","");
+        toDoubao.setOnClickListener(v->{closeSettings();requestSwitch("doubao");showHint("正在切换到豆包…");});
+        LinearLayout.LayoutParams tdParams=new LinearLayout.LayoutParams(0,-2,1);tdParams.leftMargin=dp(7);
+        modes.addView(toDoubao,tdParams);
+        TextView toKids=button("返回儿童桌面","");toKids.setOnClickListener(v->{closeSettings();backToKids();});
+        LinearLayout.LayoutParams tk2=new LinearLayout.LayoutParams(0,-2,1);tk2.leftMargin=dp(7);
+        modes.addView(toKids,tk2);
+        LinearLayout.LayoutParams mParams=new LinearLayout.LayoutParams(-1,-2);mParams.topMargin=dp(10);
+        body.addView(modes,mParams);
+
+        scroller.addView(body);
+        page.addView(scroller,new LinearLayout.LayoutParams(-1,0,1));
+        return page;
+    }
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,WindowManager.LayoutParams.FLAG_FULLSCREEN);
@@ -296,29 +439,15 @@ public final class ConversationActivity extends Activity {
         LinearLayout header=new LinearLayout(this);header.setGravity(Gravity.CENTER_VERTICAL);
         TextView title=text("豆包",22,"#F2F5FB");title.setTypeface(null,Typeface.BOLD);header.addView(title);
         status=text("",12,"#83DDC7");LinearLayout.LayoutParams label=new LinearLayout.LayoutParams(0,-2,1);label.leftMargin=dp(12);header.addView(status,label);
-        TextView home=button("回到小爱","");home.setTextColor(Color.parseColor("#B9C8DC"));
-        // 真切换：先让守护进程关小爱唤醒 / 让出麦克风，再回系统主界面。
-        // 不直接启动 micolauncher（它会 force-stop 豆包），由 HomeReturn 挑安全的桌面。
-        home.setOnClickListener(v->switchToXiaoai());
-        header.addView(home);
-        // 「返回」：只回儿童桌面，不切模式（豆包仍握着麦克风，儿童桌面上照样能喊「豆包」）。
-        TextView back=button("返回","");back.setTextColor(Color.parseColor("#B9C8DC"));
-        back.setOnClickListener(v->backToKids());
-        LinearLayout.LayoutParams backParams=new LinearLayout.LayoutParams(-2,-2);backParams.leftMargin=dp(7);
-        header.addView(back,backParams);
-        // 【2026-12-11】唤醒词入口：点开面板选一个固定候选词。
-        TextView wake=button("唤醒词","");wake.setTextColor(Color.parseColor("#B9C8DC"));
-        wake.setOnClickListener(v->toggleWakePanel());
-        LinearLayout.LayoutParams wakeParams=new LinearLayout.LayoutParams(-2,-2);wakeParams.leftMargin=dp(7);
-        header.addView(wake,wakeParams);
+        // 方案 A：顶栏只保留一个「设置」入口，其余操作全部收进设置抽屉。
+        TextView settings=button("设置","");settings.setTextColor(Color.parseColor("#B9C8DC"));
+        settings.setOnClickListener(v->openSettings());
+        header.addView(settings);
         root.addView(header,new LinearLayout.LayoutParams(-1,dp(36)));
 
-        // 【2026-12-11 唤醒词选择面板】固定候选词，点一个即切换。
-        // 做成「浮层」而不是插进竖直流里：展开时盖在对话区上方，
-        // 收起时完全不占空间，6 个选项也能一次全显示（屏幕只有 800x480）。
+        // 【方案 A】唤醒词选择面板放在设置抽屉内，点一个即切换并收起抽屉。
         wakePanel=new LinearLayout(this);wakePanel.setOrientation(LinearLayout.VERTICAL);
         wakePanel.setPadding(dp(10),dp(7),dp(10),dp(7));wakePanel.setBackground(card("#162131"));
-        wakePanel.setVisibility(View.GONE);
         wakePanelTitle=text("",12,"#8797AC");wakePanel.addView(wakePanelTitle);
         LinearLayout wakeOptions=new LinearLayout(this);wakeOptions.setOrientation(LinearLayout.VERTICAL);
         for(WakeWords.Choice choice:WakeWords.CHOICES) {
@@ -371,21 +500,15 @@ public final class ConversationActivity extends Activity {
         footer=text("",10,"#7F91AA");controls.addView(footer,new LinearLayout.LayoutParams(0,-2,1));
         primary=button("打断","interrupt");primary.setOnClickListener(v->command(StateReceiver.state.equals("standby")||StateReceiver.state.equals("error")?"wake":"interrupt"));controls.addView(primary);
         LinearLayout.LayoutParams endParams=new LinearLayout.LayoutParams(-2,-2);endParams.leftMargin=dp(7);controls.addView(button("结束对话","end"),endParams);
-        // 「切到豆包」保留备用：正常情况下从小爱模式点磁贴进本页时 onResume 已经自动要回麦克风，
-        // 但万一自动那一步没成功（服务刚重启 / 请求被吞），手动点一次能救回来。
-        TextView toDoubao=button("切到豆包","");
-        LinearLayout.LayoutParams doubaoParams=new LinearLayout.LayoutParams(-2,-2);doubaoParams.leftMargin=dp(7);
-        toDoubao.setOnClickListener(v->{requestSwitch("doubao");showHint("正在切换到豆包…");});
-        controls.addView(toDoubao,doubaoParams);
+        // 方案 A：底栏只留「结束对话」与「打断/开始对话」两个按钮，其余收进设置抽屉。
         root.addView(controls);
 
         // 提示条浮在按钮行上方：切到豆包 / 切回小爱 / 切换超时都用它，位置固定、自动消失。
         FrameLayout frame=new FrameLayout(this);frame.addView(root,new FrameLayout.LayoutParams(-1,-1));
-        // 【2026-12-11】唤醒词面板作为浮层盖在对话区上方：展开时不动主布局，
-        // 收起时完全不占空间（800x480 的屏放 6 个选项正好不裁切）。
-        FrameLayout.LayoutParams wakeOverlayParams=new FrameLayout.LayoutParams(-1,-2,Gravity.TOP|Gravity.START);
-        wakeOverlayParams.setMargins(dp(16),dp(52),dp(16),0);
-        frame.addView(wakePanel,wakeOverlayParams);
+        // 方案 A：设置抽屉全屏覆盖，对话页保持不动。
+        settingsOverlay=buildSettingsOverlay();
+        settingsOverlay.setVisibility(View.GONE);
+        frame.addView(settingsOverlay,new FrameLayout.LayoutParams(-1,-1));
         hint=text("",13,"#F2F5FB");hint.setGravity(Gravity.CENTER);
         hint.setPadding(dp(16),dp(9),dp(16),dp(9));hint.setBackground(card("#2C3E5C"));
         hint.setMaxWidth(dp(360));hint.setVisibility(View.GONE);hint.setAlpha(0f);
@@ -393,6 +516,10 @@ public final class ConversationActivity extends Activity {
         hintParams.bottomMargin=dp(56);
         frame.addView(hint,hintParams);
         setContentView(frame);StateReceiver.visible=this;render();
+        if(StateReceiver.pendingOpenSettings) {
+            StateReceiver.pendingOpenSettings=false;
+            openSettings();
+        }
     }
     @Override protected void onResume() {
         super.onResume();
@@ -412,7 +539,8 @@ public final class ConversationActivity extends Activity {
     }
     void render() {
         String state=StateReceiver.state,label="待机 · 本地唤醒";
-        if(state.equals("connecting"))label="已唤醒 · 正在连接";
+        if(state.equals("need_key"))label="未配置 API Key · 请点设置扫码";
+        else if(state.equals("connecting"))label="已唤醒 · 正在连接";
         else if(state.equals("listening"))label="正在听你说";
         else if(state.equals("thinking"))label="正在思考";
         else if(state.equals("speaking"))label="正在回答";
@@ -420,8 +548,11 @@ public final class ConversationActivity extends Activity {
         else if(state.equals("switching"))label="已切回小爱 · 正在返回桌面";
         else if(state.equals("stopped"))label="服务已停止";
         else if(state.equals("error"))label="连接异常 · 请重新唤醒";
+        boolean needKey=state.equals("need_key")||(directMode()&&!keyConfigured()&&state.equals("standby"));
+        if(needKey&&state.equals("standby"))label="待配置 API Key · 请点设置扫码";
         setText(status,"●  "+label);
-        setText(primary,state.equals("standby")||state.equals("error")?"开始对话":"打断");
+        status.setTextColor(Color.parseColor(needKey?"#D7B47B":"#83DDC7"));
+        setText(primary,state.equals("standby")||state.equals("error")||state.equals("need_key")?"开始对话":"打断");
         previousBox.setVisibility(StateReceiver.previousUser.isEmpty()?View.GONE:View.VISIBLE);
         boolean interrupted=StateReceiver.previousStatus.equals("interrupted");
         setText(previousLabel,interrupted?"上一轮 · 已打断 · 已收到的回复片段":"上一轮 · 简要记录");
@@ -433,8 +564,14 @@ public final class ConversationActivity extends Activity {
         // 【2026-12-12】提示里的唤醒词必须跟着当前选择走，否则换了词界面还写着「豆包」。
         String wakeLabel=WakeWords.byId(WakeWords.currentId(getFilesDir())).label;
         String emptyUser=(state.equals("standby")||state.equals("connecting"))?"说声「"+wakeLabel+"」，开始聊天":"请说新的问题";
-        setText(user,StateReceiver.user.isEmpty()?emptyUser:StateReceiver.user);
-        setText(assistant,StateReceiver.assistant.isEmpty()?(state.equals("thinking")?"正在组织回答…":"等待这一轮的回复"):StateReceiver.assistant);
+        if(state.equals("need_key")) {
+            setText(user,"请先配置 API Key");
+            setText(assistant,"已打开设置页：手机扫码或电脑打开下方地址，填写你自己的火山引擎 API Key，保存后喊「"
+                +wakeLabel+"」即可对话。");
+        } else {
+            setText(user,StateReceiver.user.isEmpty()?emptyUser:StateReceiver.user);
+            setText(assistant,StateReceiver.assistant.isEmpty()?(state.equals("thinking")?"正在组织回答…":"等待这一轮的回复"):StateReceiver.assistant);
+        }
         setText(footer,state.equals("stopped")?"服务已停止":"只保留上一轮与当前 · 长回答可滑动");
         renderedTurn=StateReceiver.currentId;
         if(changed)scroll.post(()->scroll.scrollTo(0,0));

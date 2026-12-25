@@ -27,6 +27,17 @@ done
 
 echo doubao > /sdcard/doubao_mode
 
+# 【2026-12-16】开机把播放音量抬到基准档位（默认 16/20 ≈ 80%）。
+# 豆包走 STREAM_VOICE_CALL 播放，该流系统衰减 0 dB；小爱会自己改档位，所以开机要补一次。
+# 目标档位可由 /sdcard/doubao_vol 覆盖。
+WANT_VOL=16
+if [ -f /sdcard/doubao_vol ]; then
+    V=$(cat /sdcard/doubao_vol 2>/dev/null)
+    case "$V" in ''|*[!0-9]*) ;; *) [ "$V" -ge 1 ] && [ "$V" -le 20 ] && WANT_VOL=$V ;; esac
+fi
+media volume --stream 0 --set $WANT_VOL >/dev/null 2>&1
+media volume --stream 3 --set $WANT_VOL >/dev/null 2>&1
+
 # 关掉小爱的语音唤醒，避免开机后「喊小爱同学，豆包和小爱都回答」的双活。
 # 必须用 diswakeup（msg[22]=DIS_VOICE_WAKEUP）；diswuw 只是 msg[9]=DISWUW，
 # 实测关不掉小爱（上层重启 mivpm 时发的是 EN_VOICE_WAKEUP，粒度不同）。

@@ -9,6 +9,14 @@ Requirements (paths configurable via env):
   ANDROID_JAR -> android.jar (platform android-34)
 
 Usage: python build_local_apk.py <base.apk> <out.apk>
+
+Single APK carries both runtime modes (端侧直连 / 局域网中转), switched in Settings.
+OTA is manual only: upload the signed APK on the LAN config page.
+
+Env:
+  OTA_VERSION   -> logical version name written to assets/ota_version.txt
+  OTA_CODE      -> logical version code written to assets/ota_version.txt
+  OTA_MIN_CODE  -> minimum code allowed to install this build (default 100)
 """
 import os
 import shutil
@@ -55,12 +63,20 @@ def main():
 
     sources = sorted(map(str, (ROOT / "screen").glob("*.java"))) + \
               sorted(map(str, (ROOT / "android").glob("*.java")))
+    libs = [ROOT.parent.parent / "tools" / name for name in (
+        "zxing-core-3.5.3.jar", "okhttp-3.14.9.jar", "okio-1.17.2.jar")]
+    libs = [p for p in libs if p.is_file()]
+    classpath = str(ANDROID_JAR) + (os.pathsep + os.pathsep.join(map(str, libs)) if libs else "")
     run([JAVA_HOME / "bin" / "javac", "--release", "8", "-nowarn", "-encoding", "UTF-8",
-         "-cp", ANDROID_JAR, "-d", BUILD / "classes", *sources])
+         "-cp", classpath, "-d", BUILD / "classes", *sources])
 
-    classes = [str(p) for p in (BUILD / "classes").rglob("*.class")]
+    classes_jar = BUILD / "classes.jar"
+    with zipfile.ZipFile(classes_jar, "w") as zf:
+        for cls in sorted((BUILD / "classes").rglob("*.class")):
+            zf.write(cls, cls.relative_to(BUILD / "classes").as_posix())
+    inputs = [str(classes_jar)] + list(map(str, libs))
     run([tools / "d8.bat", "--min-api", "27", "--lib", ANDROID_JAR,
-         "--output", BUILD / "dex", *classes], env=env)
+         "--output", BUILD / "dex", *inputs], env=env)
 
     repacked = BUILD / "unsigned.apk"
     with zipfile.ZipFile(base) as src, zipfile.ZipFile(repacked, "w") as dst:
@@ -71,7 +87,18 @@ def main():
             dst.writestr(info, data, compress_type=info.compress_type)
         dst.write(BUILD / "dex" / "classes.dex", "classes.dex",
                   compress_type=zipfile.ZIP_DEFLATED)
-    print("patched classes.dex into", repacked)
+        for name in ("zxing-core-Apache-2.0.txt", "okhttp-Apache-2.0.txt", "okio-Apache-2.0.txt"):
+            path = ROOT / "licenses" / name
+            if path.is_file():
+                dst.writestr("assets/licenses/" + name, path.read_bytes(),
+                             compress_type=zipfile.ZIP_DEFLATED)
+        ota_version = os.environ.get("OTA_VERSION", "1.4.0")
+        ota_code = os.environ.get("OTA_CODE", "107")
+        ota_min_code = os.environ.get("OTA_MIN_CODE", "100")
+        dst.writestr("assets/ota_version.txt",
+                     (ota_version + "|" + ota_code + "|" + ota_min_code).encode("ascii"),
+                     compress_type=zipfile.ZIP_DEFLATED)
+    print("patched classes.dex into", repacked, "version=" + ota_version + "|" + ota_code)
 
     aligned = BUILD / "aligned.apk"
     run([tools / "zipalign.exe", "-p", "-f", "4", repacked, aligned])
@@ -88,7 +115,7 @@ def main():
          "--ks-pass", f"pass:{KEYPASS}", "--key-pass", f"pass:{KEYPASS}",
          "--out", out, aligned], env=env)
     run([tools / "apksigner.bat", "verify", out], env=env)
-    print("built", out, out.stat().st_size, "bytes")
+    print("built", out, out.stat().st_size, "bytes", "version=" + ota_version + "|" + ota_code)
 
 
 if __name__ == "__main__":

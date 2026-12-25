@@ -40,6 +40,14 @@ def main():
     # 【2026-12-09 三种切换共存】主 wake.txt 两条音素完全不同的词共存：
     #   run/kws_dual_keyword_test.py 实测主词 11/13 召回、1 误报完全不变，切换词 7/7。
     #   命中后由 model_switch/wake.txt 判别器回看历史音频决定进对话 or 切换。
+    # 【2026-12-11 唤醒词可配置】这里写的是「默认词表」，只作为 assets 初值。
+    #   用户在 APP 里选的唤醒词由 screen/WakeWords.java 写到 files/model/wake.txt
+    #   （VoiceService 启动时用 WakeWords.apply() 覆盖 assets 拷贝），
+    #   候选词表与阈值必须与 WakeWords.CHOICES 保持一致 —— 改这里也要改那里。
+    #   离线实测（run/kws_ship_config_test.py，出货配置 = 候选词 + 回到小爱）：
+    #   豆包 3/4（+60% 语速漏）、豆包豆包/你好小豆/豆包同学/小豆小豆/小豆同学 全 4/4，
+    #   切换词 7/7、误报 0/17。六词同挂会让「豆包豆包」「豆包同学」掉到 0/4
+    #   （与「豆包」共享 d òu b āo 前缀、互相抢 beam），所以一次只挂一个候选词。
     (model/'wake.txt').write_text(
         'd òu b āo :2.5 #0.20 @豆包\n'
         'h uí d ào x iǎo ài :3.0 #0.10 @回到小爱\n', encoding='utf-8')
