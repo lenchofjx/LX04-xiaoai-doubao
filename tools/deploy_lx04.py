@@ -105,7 +105,7 @@ def check_state(adb, serial):
     if not ip and ":" in serial:
         ip = serial.split(":")[0]
     if token:
-        print(f"  Config URL  : http://{ip}:8080/?t={token}" if ip else f"  Config token: {token}")
+        print(f"  Config URL  : http://{ip}:8080/update" if ip else "  Config URL  : http://<device-ip>:8080/update")
         if ip:
             try:
                 import json
@@ -146,7 +146,11 @@ PRUNE_CANDIDATES = ["iQIYISDK", "bilibili", "Netease", "xiaoxun"]
 
 def install_system_app(adb, serial, apk):
     backup = "/sdcard/doubao_sysapp_backup"
-    need_kb = apk.stat().st_size // 1024 + 4096
+    import zipfile
+    with zipfile.ZipFile(apk) as _zf:
+        libs_kb = sum(i.file_size for i in _zf.infolist()
+                      if i.filename.startswith("lib/armeabi-v7a/") and i.filename.endswith(".so")) // 1024
+    need_kb = apk.stat().st_size // 1024 + libs_kb + 4096
     sh(adb, serial, f"mkdir -p {backup}/vendor_app")
     sh(adb, serial,
        f"rm -rf {backup}/data_files && mkdir -p {backup}/data_files && "
@@ -186,6 +190,34 @@ def install_system_app(adb, serial, apk):
        f"chcon u:object_r:vendor_app_file:s0 {dst} && "
        f"rm -f {tmp}")
     print("system APK installed at", dst)
+
+    # Android 8.1 does NOT extract native libraries from a preinstalled /vendor/app APK.
+    # Without /vendor/app/Doubao/lib/arm/*.so, System.loadLibrary("sherpa-onnx-c-api")
+    # fails and the local KWS wake loop dies with WORKER_RETRY forever. A system-app-only
+    # install (no /data/app overlay) must ship the extracted libs explicitly.
+    import tempfile
+    lib_dir = "/vendor/app/Doubao/lib/arm"
+    sh(adb, serial, f"mkdir -p {lib_dir} && "
+       f"chown root:shell /vendor/app/Doubao/lib {lib_dir} && "
+       f"chmod 0755 /vendor/app/Doubao/lib {lib_dir} && "
+       f"chcon u:object_r:vendor_app_file:s0 /vendor/app/Doubao/lib {lib_dir}")
+    with zipfile.ZipFile(apk) as zf:
+        libs = [i for i in zf.infolist()
+                if i.filename.startswith("lib/armeabi-v7a/") and i.filename.endswith(".so")]
+        if not libs:
+            sys.exit(f"no armeabi-v7a native libs found in {apk}")
+        for entry in libs:
+            name = entry.filename.rsplit("/", 1)[-1]
+            local_so = pathlib.Path(tempfile.gettempdir()) / ("lx04_sys_" + name)
+            local_so.write_bytes(zf.read(entry))
+            run(adb, serial, "push", str(local_so), f"{TMP}/{name}")
+            sh(adb, serial,
+               f"cp -f {TMP}/{name} {lib_dir}/{name} && "
+               f"chown root:root {lib_dir}/{name} && chmod 0644 {lib_dir}/{name} && "
+               f"chcon u:object_r:vendor_app_file:s0 {lib_dir}/{name} && "
+               f"rm -f {TMP}/{name}")
+            local_so.unlink(missing_ok=True)
+            print(f"  native lib {name} ({entry.file_size} B)")
 
 
 def main():

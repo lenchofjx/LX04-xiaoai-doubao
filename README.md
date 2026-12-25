@@ -223,7 +223,7 @@ h uí d ào x iǎo ài qǐ lái :3.0 #0.10 @回到小爱起来
 ## v1.3 产品化交付（BYOK）
 
 - **模式判定**：`files/relay_mode` 不存在即默认端侧直连；存在即切局域网中转。设置页人工切换，不做双 APK。
-- **扫码配置**：音箱 8080 本机页面（ZXing 二维码 + 随机 token 鉴权，无 token 403），手机扫码填 Key、自检、清除并轮换 token、切模式、上传 APK 手动升级。
+- **扫码配置**：音箱 8080 本机页面固定为 `http://<音箱IP>:8080/update`（IP 动态获取，ZXing 二维码即此地址）；页面免 token 打开并内嵌当前访问令牌供 `/api/*` 调用，API 无令牌返回 403。手机扫码填 Key、自检、清除并轮换令牌、切模式、上传 APK 手动升级。
 - **发货重置**：`python tools/factory_reset_speaker.py --ip <SPEAKER-IP>`（或 `--serial <USB-SERIAL>`）仅清除白名单凭证与标记，恢复默认直连并输出新配置地址。
 - **手动 OTA**：配置页上传 APK，校验同签名与 `assets/ota_version.txt`（`name|code|min_code`）防降级，root 守护 30 秒 watchdog 静默 `pm install -r`；无后台自动检测。
 - **系统应用与部署**：`python tools/deploy_lx04.py --serial <USB-SERIAL> --system-app --reboot` 将 APK 装为 `/vendor/app/Doubao/Doubao.apk` 并部署 4 个守护文件；`--apk-only` 日常覆盖安装，`--check` 只读核对。

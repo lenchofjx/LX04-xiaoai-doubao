@@ -2,6 +2,17 @@
 
 本项目的迭代节奏以「实测结论」驱动。每条记录都对应一次真机验证。
 
+## [1.4.5] — 2026-12-25
+
+### 修复
+
+- **配置地址指向固定机器 / 携带随机串**：`ConfigServer.lanAddress()` 在 `WifiManager` 取到 0 时逐级回退到 `NetworkInterface`（优先 `wlan0`）与 `getprop dhcp.wlan0.ipaddress`，不再硬编码单台设备 IP；二维码与屏幕地址统一为 `http://<音箱IP>:8080/update`，页面免令牌打开并内嵌当前令牌供 `/api/*` 调用（API 无令牌仍 403，发货重置轮换令牌后旧页面失效）。
+- **纯系统应用本地唤醒失效**：Android 8.1 不会从 `/vendor/app` 预装 APK 自动解压 native libs，导致 `libsherpa-onnx-c-api.so` 加载失败、唤醒循环反复重试。`deploy_lx04.py --system-app` 现从 APK 提取 `lib/armeabi-v7a/*.so` 到 `/vendor/app/Doubao/lib/arm/`（0644、`vendor_app_file:s0`），并将库体积计入 `/vendor` 空间估算。
+
+### 变更
+
+- 1.4.5（版本码 112）已在两台音箱分别验证直连与中转模式；`/vendor/app/Doubao/Doubao.apk` 与一键刷机包 `vendor.img` 基线同步更新，两份去敏文档升至 v1.4.5。
+
 ## [1.4.4] — 2026-12-25
 
 ### 修复

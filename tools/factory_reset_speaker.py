@@ -1,4 +1,4 @@
-"""Factory-reset a shipped LX04 speaker: erase seller test key and rotate QR token.
+"""Factory-reset a shipped LX04 speaker: erase seller test key and rotate config token.
 
 Usage:
     python factory_reset_speaker.py --ip 192.168.1.101
@@ -23,7 +23,7 @@ RESET_FILES = [
     "api_key",          # seller's test Volcano Engine key
     "direct_mode",      # legacy flag; default mode is direct when relay_mode is absent
     "relay_mode",       # restore factory default = direct mode (BYOK, no relay fallback)
-    "config_token",     # rotate so any previously shown QR/link stops working
+    "config_token",     # rotate so any previously opened config page stops working
     "api_websearch",    # optional web search flag
 ]
 

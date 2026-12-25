@@ -22,12 +22,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONObject;
 
 /** LAN-only configuration page for the buyer's own API key, runtime mode and manual OTA.
- *  Token-gated by the on-screen QR. Never checks for updates automatically. */
+ *  Fixed URL http://<device-ip>:8080/update; the page embeds the current token for /api/*.
+ *  Never checks for updates automatically. */
 public final class ConfigServer {
     private static final int PORT = 8080;
+    private static final String PAGE_PATH = "/update";
     private static final long MAX_UPLOAD_BYTES = 64L * 1024 * 1024;
     private static final AtomicBoolean RUNNING = new AtomicBoolean(false);
 
+    /** Always resolve this device's own LAN IP; never hardcode a unit's address. */
     public static String lanAddress() {
         try {
             WifiManager wifi = (WifiManager) PcmPlayer.appContext.getSystemService(android.content.Context.WIFI_SERVICE);
@@ -35,16 +38,44 @@ public final class ConfigServer {
             if (ip != 0) return String.format("%d.%d.%d.%d", ip & 0xff, (ip >>> 8) & 0xff,
                     (ip >>> 16) & 0xff, (ip >>> 24) & 0xff);
         } catch (Exception ignored) {}
-        return "192.168.1.101";
+        // 部分 Android 8.1 ROM 的 WifiManager 返回 0，回退直接读网卡（优先 wlan0）。
+        try {
+            java.util.Enumeration<java.net.NetworkInterface> nics =
+                    java.net.NetworkInterface.getNetworkInterfaces();
+            java.net.InetAddress fallback = null;
+            while (nics.hasMoreElements()) {
+                java.net.NetworkInterface nic = nics.nextElement();
+                if (!nic.isUp() || nic.isLoopback()) continue;
+                java.util.Enumeration<java.net.InetAddress> addrs = nic.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    java.net.InetAddress addr = addrs.nextElement();
+                    if (!(addr instanceof java.net.Inet4Address) || addr.isLoopbackAddress()) continue;
+                    if ("wlan0".equals(nic.getName())) return addr.getHostAddress();
+                    if (fallback == null) fallback = addr;
+                }
+            }
+            if (fallback != null) return fallback.getHostAddress();
+        } catch (Exception ignored) {}
+        try {
+            Process p = Runtime.getRuntime().exec(new String[]{"getprop", "dhcp.wlan0.ipaddress"});
+            java.io.BufferedReader r = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(p.getInputStream(), StandardCharsets.US_ASCII));
+            String line = r.readLine();
+            r.close();
+            p.waitFor();
+            if (line != null && line.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}") && !line.startsWith("0.")) return line;
+        } catch (Exception ignored) {}
+        return "127.0.0.1";
     }
 
+    /** Fixed, shareable URL; no random token in the QR or the address shown on screen. */
     public static String configUrl() {
-        return "http://" + lanAddress() + ":" + PORT + "/?t=" + ApiKeyStore.configToken();
+        return "http://" + lanAddress() + ":" + PORT + PAGE_PATH;
     }
 
     public static void start() {
         if (!RUNNING.compareAndSet(false, true)) return;
-        // 开机/重置后立刻落盘配置 token，保证发货重置脚本无需等界面打开就能读到新二维码地址。
+        // 开机/重置后立刻落盘配置 token，保证发货重置脚本能读到最新访问令牌。
         ApiKeyStore.configToken();
         Thread thread = new Thread(new Runnable() {
             public void run() {
@@ -97,7 +128,12 @@ public final class ConfigServer {
             int q = target.indexOf('?');
             String path = q < 0 ? target : target.substring(0, q);
             Map<String, String> query = parseQuery(q < 0 ? "" : target.substring(q + 1));
-            if (!ApiKeyStore.configToken().equals(query.get("t"))) {
+            // 固定页面与二维码免 token 打开；页面内嵌当前 token 供 /api/* 调用。
+            // 发货重置会轮换 token，旧页面中的 API 调用随之失效。
+            boolean publicPage = "GET".equals(method)
+                    && (PAGE_PATH.equals(path) || "/".equals(path)
+                        || "/index.html".equals(path) || "/qrcode.png".equals(path));
+            if (!publicPage && !ApiKeyStore.configToken().equals(query.get("t"))) {
                 respond(socket, 403, "text/plain; charset=utf-8",
                         "请从音箱屏幕扫码或复制完整配置地址".getBytes(StandardCharsets.UTF_8));
                 return;
@@ -141,7 +177,8 @@ public final class ConfigServer {
                 result = clearKey(body).toString().getBytes(StandardCharsets.UTF_8);
             } else if ("POST".equals(method) && "/api/mode".equals(path)) {
                 result = setMode(body).toString().getBytes(StandardCharsets.UTF_8);
-            } else if ("GET".equals(method) && ("/".equals(path) || "/index.html".equals(path))) {
+            } else if ("GET".equals(method) && (PAGE_PATH.equals(path) || "/".equals(path)
+                    || "/index.html".equals(path))) {
                 result = page().getBytes(StandardCharsets.UTF_8);
                 type = "text/html; charset=utf-8";
             } else {
@@ -237,8 +274,8 @@ public final class ConfigServer {
             ApiKeyStore.clear();
             String token = keepToken ? ApiKeyStore.configToken() : ApiKeyStore.resetToken();
             String message = ApiKeyStore.directMode()
-                    ? "密钥已清除，当前仍为端侧直连模式，请重新扫码配置 API Key 后才能对话；配置地址已重置"
-                    : "密钥已清除，当前为局域网中转模式；配置地址已重置";
+                    ? "密钥已清除，当前仍为端侧直连模式，请重新扫码配置 API Key 后才能对话；配置访问令牌已重置"
+                    : "密钥已清除，当前为局域网中转模式；配置访问令牌已重置";
             return statusJson().put("ok", true).put("token", token).put("message", message);
         } catch (Exception e) {
             return error("清除失败：" + e.getClass().getSimpleName());
@@ -422,7 +459,7 @@ public final class ConfigServer {
                 + "<div id=\"progress\"></div><div id=\"otaMsg\"></div>"
                 + "<p style=\"margin-top:20px;font-size:12px\">开通步骤：火山引擎控制台 → 实名认证 → 开通「端到端实时语音」→ API Key 管理创建密钥。</p>"
                 + "</div><script>"
-                + "var t=new URLSearchParams(location.search).get('t');"
+                + "var t=" + JSONObject.quote(ApiKeyStore.configToken()) + ";"
                 + "function api(path,data){return fetch(path+'?t='+encodeURIComponent(t),"
                 + "{method:data?'POST':'GET',headers:data?{'Content-Type':'application/x-www-form-urlencoded'}:{},"
                 + "body:data?new URLSearchParams(data):undefined}).then(r=>r.json())}"
@@ -442,9 +479,9 @@ public final class ConfigServer {
                 + "function test(){api('/api/test',{}).then(d=>show(d)).catch(e=>show({ok:false,message:'请求失败'}))}"
                 + "function setMode(mode){api('/api/mode',{mode:mode}).then(d=>show(d))"
                 + ".catch(e=>show({ok:false,message:'请求失败'}))}"
-                + "function clearKey(){if(!confirm('确定清除本机 API Key 并重置配置二维码？\\n清除后需重新扫码配置，原有链接将失效。'))return;"
+                + "function clearKey(){if(!confirm('确定清除本机 API Key 并重置配置访问令牌？\\n清除后需重新扫码打开配置页，旧页面将失效。'))return;"
                 + "api('/api/clear',{}).then(function(d){show(d);"
-                + "if(d.ok&&d.token){t=d.token;history.replaceState(null,'','/?t='+encodeURIComponent(t));"
+                + "if(d.ok&&d.token){t=d.token;"
                 + "document.getElementById('key').value='';}}).catch(e=>show({ok:false,message:'请求失败'}))}"
                 + "function upload(){var f=document.getElementById('apk').files[0];"
                 + "if(!f){show({ok:false,message:'请先选择 APK 文件'},'otaMsg');return;}"
