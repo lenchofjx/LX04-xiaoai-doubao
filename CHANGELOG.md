@@ -1,5 +1,11 @@
 # 变更日志
 
+## [守护脚本 1.4.25] — 2026-12-26
+
+### 修复
+- **小爱切换首句识别延迟**：`to_xiaoai()` 调整为先 `mivpm_restart`、延时 3 秒且确认 `curmode=xiaoai` 后才发 `ACTION_PASSIVE`，避免豆包 PASSIVE 与小爱 `voice recognition` 抢内置麦克风（实测小爱 `app.record.start` 延迟 1.885s、`MICO.policy` 报 `REQUEST_RET_NOT_ALLOW`）；保留双向语音入口。完整改法与验证命令见去敏文档第十七/二十节。
+
+
 ## [1.4.24] — 2026-12-26（交付基线，版本码 131）
 
 ### 新增
