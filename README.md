@@ -224,7 +224,7 @@ h uí d ào x iǎo ài qǐ lái :3.0 #0.10 @回到小爱起来
 
 - **模式判定**：`files/relay_mode` 不存在即默认端侧直连；存在即切局域网中转。设置页人工切换，不做双 APK。
 - **扫码配置**：音箱 8080 本机页面固定为 `http://<音箱IP>:8080/update`（IP 动态获取，ZXing 二维码即此地址）；页面免 token 打开并内嵌当前访问令牌供 `/api/*` 调用，API 无令牌返回 403。手机扫码填 Key、自检、清除并轮换令牌、切模式、切换音色与唱歌开关、上传 APK 手动升级。
-- **中转 Web 配置页**：`relay_config.py` 由 `start_relay.sh` 守护，监听 `http://<中转盒IP>:8088`（`CONFIG_PORT` 可覆盖），同样采用内嵌访问令牌 + `/api/*` 鉴权；可查看中转与 Key 状态（仅末 4 位掩码）、保存并实测火山引擎 API Key、测试当前 Key、清除 Key，写入 `.secrets/volc-api-key`（0600）后下一个会话即时生效，无需重启音频中转。
+- **中转 Web 配置页**：`relay_config.py` 由 `start_relay.sh` 守护，监听 `http://<中转盒IP>:8088`（`CONFIG_PORT` 可覆盖），同样采用内嵌访问令牌 + `/api/*` 鉴权；可查看中转与 Key 状态（仅末 4 位掩码）、保存并实测火山引擎 API Key、测试当前 Key、清除 Key，写入 `.secrets/volc-api-key`（0600）后下一个会话即时生效，无需重启音频中转；另提供「开启/停止中转服务」开关，通过 `data/stop` 让看门狗暂停重拉 18878，配置页 8088 常驻可随时恢复。
 - **音色与唱歌能力（v1.4.22）**：APP 设置抽屉与 Web 配置页共用「音色选择」下拉（Vivi 2.0、小何 3.0、团子 3.0、少儿故事 3.0、云舟 3.0、小天 3.0、小何 2.0、云舟 2.0、Tim/Dacey 3.0，另支持自定义复刻音色 ID）与「唱歌 / 联网」两个独立开关，选中高亮并同步显示版本号。`enable_music` 与 `enable_volc_websearch` 位于 `session.create` **顶层** `extension.dialog.extra`（与 `session` 平级，放在 `session` 内会被静默忽略），同一 Seeduplex 1.2.6.1 全双工会话内即可曲库唱歌、联网搜索并保留多轮对话与插话；发货重置恢复默认音色、唱歌与联网关闭。
 - **发货重置**：`python tools/factory_reset_speaker.py --ip <SPEAKER-IP>`（或 `--serial <USB-SERIAL>`）仅清除白名单凭证与标记，恢复默认直连并输出新配置地址。
 - **手动 OTA**：配置页上传 APK，校验同签名与 `assets/ota_version.txt`（`name|code|min_code`）防降级，root 守护 30 秒 watchdog 静默 `pm install -r`；无后台自动检测。

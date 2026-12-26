@@ -19,8 +19,10 @@ import json
 import os
 import re
 import secrets
+import socket
 import stat
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -30,6 +32,8 @@ SECRETS = ROOT / '.secrets'
 KEY_FILE = SECRETS / 'volc-api-key'
 TOKEN_FILE = SECRETS / 'config_token'
 STATUS_FILE = ROOT / 'data' / 'service-status.json'
+STOP_FILE = ROOT / 'data' / 'stop'
+RELAY_PORT = 18878
 PORT = int(os.environ.get('CONFIG_PORT', '8088'))
 VERSION = 'relay 1.4.22'
 KEY_RE = re.compile(r'^[A-Za-z0-9_.-]{16,256}$')
@@ -76,16 +80,51 @@ def clear_key():
     KEY_FILE.unlink(missing_ok=True)
 
 
+def relay_listening():
+    # box_relay.py 绑定在 service-config.json 指定的局域网 IP（如 <中转盒IP>），
+    # 并不监听 127.0.0.1，探测必须用同一个 host。
+    host = '127.0.0.1'
+    try:
+        host = json.loads((ROOT / '.secrets' / 'service-config.json').read_text(encoding='utf-8')).get('host', host)
+    except Exception:
+        pass
+    try:
+        with socket.create_connection((host, RELAY_PORT), timeout=0.3):
+            return True
+    except Exception:
+        return False
+
+
 def relay_status():
     try:
         data = json.loads(STATUS_FILE.read_text(encoding='utf-8'))
-        return {
-            'running': bool(data.get('running')),
-            'active_session': bool(data.get('active_session')),
-            'completed_sessions': int(data.get('completed_sessions', 0)),
-        }
+        sessions = int(data.get('completed_sessions', 0))
+        active = bool(data.get('active_session'))
     except Exception:
-        return {'running': False, 'active_session': False, 'completed_sessions': 0}
+        sessions, active = 0, False
+    return {
+        'enabled': not STOP_FILE.is_file(),
+        'running': relay_listening(),
+        'active_session': active,
+        'completed_sessions': sessions,
+    }
+
+
+def set_relay_enabled(enable):
+    STOP_FILE.parent.mkdir(parents=True, exist_ok=True)
+    if enable:
+        STOP_FILE.unlink(missing_ok=True)
+        for _ in range(20):
+            if relay_listening():
+                return True, '中转服务已开启（18878 监听中）'
+            time.sleep(0.3)
+        return False, '已发出开启指令，但 18878 暂未监听，请稍后刷新'
+    STOP_FILE.write_text('stopped by web config\n', encoding='utf-8')
+    for _ in range(20):
+        if not relay_listening():
+            return True, '中转服务已停止（Web 配置页仍可访问）'
+        time.sleep(0.3)
+    return False, '已发出停止指令，18878 仍在退出中，请稍后刷新'
 
 
 async def verify_key(key):
@@ -143,6 +182,8 @@ code{background:#0F1A29;padding:1px 6px;border-radius:4px;color:#83DDC7}
 <div class="row"><span>中转音频服务（18878）</span><span id="relayState"></span></div>
 <div class="row"><span>当前 API Key</span><span id="keyState"></span></div>
 <div class="row"><span>已完成会话</span><span id="sessions"></span></div>
+<button id="btnStart" onclick="setService(true)">开启中转服务</button><button class="red" id="btnStop" onclick="setService(false)">停止中转服务</button>
+<div class="hint">停止后音箱的中转模式将不可用；本配置页（8088）保持可访问，可随时点「开启」恢复，无需重启盒子。</div>
 </div>
 <div class="card"><h2>火山引擎 API Key</h2>
 <input id="key" type="password" placeholder="粘贴新的 X-Api-Key（修改后即时生效，无需重启中转）" autocomplete="off">
@@ -156,10 +197,13 @@ function show(t,err){var m=document.getElementById('msg');m.textContent=t;m.clas
 function api(path,data){return fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Token':T},body:JSON.stringify(data||{})}).then(function(r){return r.json()})}
 function status(){fetch('/api/status?t='+T).then(function(r){return r.json()}).then(function(d){
   document.getElementById('ver').textContent=d.version+' · '+d.token_hint;
-  document.getElementById('relayState').innerHTML=d.relay_running?'<span class="tag">运行中</span>':'<span class="tag off">未运行</span>';
+  document.getElementById('relayState').innerHTML=d.relay_running?'<span class="tag">运行中</span>':'<span class="tag off">已停止</span>';
   document.getElementById('keyState').innerHTML=d.key_set?'<span class="tag">已配置 ····'+d.key_mask+'</span>':'<span class="tag off">未配置</span>';
   document.getElementById('sessions').textContent=d.completed_sessions;
+  document.getElementById('btnStart').disabled=d.relay_running;
+  document.getElementById('btnStop').disabled=!d.relay_running;
 })}
+function setService(on){show(on?'正在开启中转服务…':'正在停止中转服务…');api('/api/service',{enable:on}).then(function(d){show(d.message,!d.ok);status()})}
 function saveKey(){var k=document.getElementById('key').value.trim();if(!k){show('请先粘贴 Key',true);return}
   show('正在保存并测试…');api('/api/key',{key:k,test:true}).then(function(d){show(d.message,!d.ok);if(d.ok)document.getElementById('key').value='';status()})}
 function testKey(){show('正在测试…');api('/api/test',{}).then(function(d){show(d.message,!d.ok)})}
@@ -198,7 +242,8 @@ class Handler(BaseHTTPRequestHandler):
             st = relay_status()
             self._send(200, {'ok': True, 'version': VERSION, 'token_hint': '配置页已内嵌访问令牌',
                              'key_set': key_set, 'key_mask': mask,
-                             'relay_running': st['running'], 'active_session': st['active_session'],
+                             'relay_enabled': st['enabled'], 'relay_running': st['running'],
+                             'active_session': st['active_session'],
                              'completed_sessions': st['completed_sessions']})
             return
         self._send(404, {'ok': False, 'message': 'Not found'})
@@ -231,6 +276,11 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == '/api/clear':
             clear_key()
             self._send(200, {'ok': True, 'message': '已清除 API Key，下一个会话即时生效'})
+            return
+        if parsed.path == '/api/service':
+            enable = bool(body.get('enable', False))
+            ok, message = set_relay_enabled(enable)
+            self._send(200, {'ok': ok, 'message': message})
             return
         if parsed.path == '/api/test':
             key = str(body.get('key', '')).strip()
