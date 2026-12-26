@@ -233,6 +233,7 @@ h uí d ào x iǎo ài qǐ lái :3.0 #0.10 @回到小爱起来
 - **一键刷机包**：定制 `vendor.img`（268 MiB ext4）含系统应用与守护脚本，已裁剪停用系统应用；放在原厂刷机 exe 同级同名目录即可覆盖壳内虚拟文件。仓库不分发刷机 exe 与厂商固件。
 
 ### v1.4.9~1.4.23 交付基线（APK 1.4.23 / 130）
+- **免 Python 买家一键安装（1.4.23）**：`发货包/一键安装豆包.zip` 自带 `adb.exe` 与全部文件，买家双击 `.bat` 输入音箱 IP 即可把 APK 与 native libs 写入 `/vendor/app`（不执行 `pm install` 避免双份注册）、重启由 PackageManager 扫描为纯系统应用；VoiceService 首次启动自动生成默认 `service-config.json`，开机后扫码填 Key 即可使用。
 - **全双工与多轮**：按官方 Python/Web demo 全程持续推 `input_audio_buffer.append`，不发 mute/unmute；连续对话界面，会话内完整累积，点「结束对话」或说退出词才关闭会话。
 - **双向语音唤醒**：开机豆包模式，本地 KWS 词表 `你好豆包`（主词）+ `回到小爱` + `小爱同学`（切换词）；喊「小爱同学」豆包让麦给原生小爱，小爱模式 APK 以 `ACTION_PASSIVE` 被动常驻监听只听「你好豆包」，喊即切回豆包并进入对话；会话中云端 ASR 识别「小爱同学」同样退出切小爱。
 - **回声与自打断治理**：两台播报期上行送纯静音（全 0 帧保活），本地高置信度 VAD（209 门限 2200 / 250 门限 2800 / 中转 2600，连续 120ms、2s 宽限、6s 冷却）独立判定插话并瞬时开闸 + `response.cancel`；云端 `transcription.started/completed` 不再无条件打断。250 中转采集与音量通路对齐直连版（`VOICE_COMMUNICATION + MONO` + HAL AEC + `capture=vc` 增益 1.0 + MUSIC 流 4× 补偿）。
