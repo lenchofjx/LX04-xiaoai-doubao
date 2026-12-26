@@ -273,18 +273,20 @@ to_doubao() {
 to_xiaoai() {
     log "switch -> XIAOAI"
     echo xiaoai > "$MODE"   # 同 to_doubao：目标模式先落盘，避免 watchdog 按旧值误动作
-    # 【双唤醒】小爱模式下 APK 不再 PAUSE 放麦，而是 PASSIVE 被动常驻监听：
-    # 与小爱 DSP 的 EN_VOICE_WAKEUP 并行，只听「你好豆包」补「小爱→豆包」语音入口，
-    # 忽略「小爱同学 / 回到小爱」。小爱唤醒走 SoundTrigger 低功耗通道，不依赖
-    # Android AudioRecord，实测两者可共存不互相顶聋。
-    am start-foreground-service -a "$ACTION_PASSIVE" -n "$SVC" >/dev/null 2>&1
-    ws=$(wait_until svc_up 4000)
     # mivpm 一直在跑但被豆包抢占过，必须重启一次它才能重新听见人说话。
     # 重启后上层 MICO.speech 会自动发 EN_VOICE_WAKEUP 重新打开唤醒（实测 13:43:08），
     # 上次 DIS_VOICE_WAKEUP 的关闭状态随之清空，所以这里不需要显式发 enwakeup。
+    # 【1.4.25 让麦时序】先重启 mivpm 让小爱 DSP 与录音通道就绪，再延迟启动豆包 PASSIVE：
+    # 实测小爱唤醒到 app.record.start 需 ~1.9s，期间若豆包已占 VOICE_COMMUNICATION，
+    # MICO.policy 会报 REQUEST_RET_NOT_ALLOW 并丢掉首句（要喊第三次才识别）。
     mivpm_restart
     echo enabled > "$WUWSTATE"
     wm=$(wait_until mivpm_up 4000)
+    # 【双唤醒】小爱模式下 APK 最终以 PASSIVE 被动常驻监听：只听「你好豆包」补
+    # 「小爱→豆包」语音入口，忽略「小爱同学 / 回到小爱」。延迟 2.5s 覆盖小爱唤醒+
+    # 首句识别窗口，避免与 voice recognition 3ch 通道抢内置麦克风。
+    ( sleep 3; [ "$(curmode)" = "xiaoai" ] && { log "PASSIVE delayed start (3s after mivpm restart)"; am start-foreground-service -a "$ACTION_PASSIVE" -n "$SVC" >/dev/null 2>&1; } ) &
+    ws=0
     # 【绝对不要 am start 小爱桌面】com.xiaomi.micolauncher 一回到前台就会 force-stop 豆包
     # （logcat: "Force stopping local.lx04.doubao.screen appid=10047 ... from pid 1021"，
     #  1021 就是 mico launcher）。进程被杀 → 切回豆包又变冷启动。已实测：只起 mivpm、
