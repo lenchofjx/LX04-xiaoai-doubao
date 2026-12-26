@@ -19,6 +19,8 @@ import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.ArrayAdapter;
 import android.widget.AdapterView;
+import android.widget.SeekBar;
+import android.content.res.ColorStateList;
 
 /** A pinned previous-turn summary above one prominent current-turn card. */
 public final class ConversationActivity extends Activity {
@@ -33,7 +35,8 @@ public final class ConversationActivity extends Activity {
     /** 方案 A 设置抽屉：收纳全部次要入口，顶栏只留一个「设置」。 */
     LinearLayout settingsOverlay;
     TextView keyStatus, configUrlView, selfTestResult, modeDirect, modeRelay;
-    TextView voiceStatus, musicToggle, webToggle, appVersion;
+    TextView voiceStatus, musicToggle, webToggle, appVersion, volumeLabel;
+    SeekBar volumeBar;
     Spinner voiceSpinner, wakeSpinner;
     AdapterView.OnItemSelectedListener voiceListener, wakeListener;
     /** 与 Web 配置页 VOICES 下拉保持一致的预设音色。 */
@@ -233,6 +236,12 @@ public final class ConversationActivity extends Activity {
         voiceSpinner.setOnItemSelectedListener(null);
         voiceSpinner.setSelection(idx<0?VOICE_IDS.length:idx,false);
         voiceSpinner.post(()->voiceSpinner.setOnItemSelectedListener(voiceListener));
+        if(volumeBar!=null&&volumeLabel!=null){
+            Integer vol=(Integer)callDefault("ApiKeyStore","dialogVolume",new Class<?>[0]);
+            int percent=vol==null?100:vol;
+            volumeLabel.setText("对话音量："+percent+"%");
+            volumeBar.setProgress(percent);
+        }
     }
     /** 重画面板：同步唤醒词下拉选中项与灵敏度。 */
     private void refreshWakePanel() {
@@ -532,6 +541,34 @@ public final class ConversationActivity extends Activity {
         });
         line(abilityCard,webToggle,7);
         body.addView(abilityCard);
+
+        LinearLayout volumeCard=new LinearLayout(this);volumeCard.setOrientation(LinearLayout.VERTICAL);
+        volumeCard.setPadding(dp(12),dp(10),dp(12),dp(10));volumeCard.setBackground(card("#162131"));
+        TextView volumeTitle=text("对话音量（仅应用内，不改系统音量）",13,"#83DDC7");
+        volumeTitle.setTypeface(null,Typeface.BOLD);
+        volumeCard.addView(volumeTitle);
+        volumeLabel=text("",12,"#C3D0E2");line(volumeCard,volumeLabel,8);
+        volumeBar=new SeekBar(this);volumeBar.setMax(100);
+        volumeBar.setProgressTintList(ColorStateList.valueOf(Color.parseColor("#1E9C86")));
+        volumeBar.setThumbTintList(ColorStateList.valueOf(Color.parseColor("#83DDC7")));
+        volumeBar.setProgressBackgroundTintList(ColorStateList.valueOf(Color.parseColor("#2B3A50")));
+        volumeBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(SeekBar sb,int progress,boolean fromUser){
+                if(volumeLabel!=null)volumeLabel.setText("对话音量："+progress+"%");
+            }
+            public void onStartTrackingTouch(SeekBar sb){}
+            public void onStopTrackingTouch(SeekBar sb){
+                int v=sb.getProgress();
+                callDefault("ApiKeyStore","setDialogVolume",new Class<?>[]{int.class},v);
+                command("end");
+                showHint("对话音量已设为 "+v+"%，下次对话生效");
+                refreshVoicePanel();
+            }
+        });
+        LinearLayout.LayoutParams vbParams=new LinearLayout.LayoutParams(-1,-2);
+        vbParams.topMargin=dp(4);
+        volumeCard.addView(volumeBar,vbParams);
+        body.addView(volumeCard);
 
         TextView wakeTitle=text("唤醒设置",13,"#83DDC7");wakeTitle.setTypeface(null,Typeface.BOLD);
         LinearLayout.LayoutParams wtParams=new LinearLayout.LayoutParams(-1,-2);wtParams.topMargin=dp(10);

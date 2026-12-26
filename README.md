@@ -232,7 +232,9 @@ h uí d ào x iǎo ài qǐ lái :3.0 #0.10 @回到小爱起来
 - **音量与播放流**：默认播报走 `STREAM_VOICE_CALL`（混音器 0 dB），`/sdcard/doubao_vol` 基准 13/20 每次切入补；若本机 HAL AEC 只参考 `STREAM_MUSIC`（如 250），在 `files/use_music_stream` 建标记即切 MUSIC 流，守护脚本将 stream 3 拉满 20/20，APK 侧默认 4× 数字补偿 ROM 固定 −12 dB 衰减，可用 `files/out_gain` 覆盖；`tools/set_volume.py` 查看与调整。
 - **一键刷机包**：定制 `vendor.img`（268 MiB ext4）含系统应用与守护脚本，已裁剪停用系统应用；放在原厂刷机 exe 同级同名目录即可覆盖壳内虚拟文件。仓库不分发刷机 exe 与厂商固件。
 
-### v1.4.9~1.4.23 交付基线（APK 1.4.23 / 130）
+### v1.4.9~1.4.24 交付基线（APK 1.4.24 / 131）
+- **应用内对话音量（1.4.24）**：APP 设置抽屉与 Web 配置页新增 0~100% 音量滑块（默认 80%），只改 APK 内数字增益（`play_gain`）与云端 `audio.output.loudness`，不修改系统音量与守护脚本档位；直连与中转两条链路生效，发货重置恢复 80%。
+- **ASR 判停兜底（1.4.24）**：云端已下发 `transcription.started`/`delta` 但迟迟无 `completed`、且本地持续静音 800ms 时，主动发官方 `input_audio_buffer.commit` 触发判停，避免一直停在识别输入状态（直连与中转均支持）。
 - **免 Python 买家一键安装（1.4.23）**：`发货包/一键安装豆包.zip` 自带 `adb.exe` 与全部文件，买家双击 `.bat` 输入音箱 IP 即可把 APK 与 native libs 写入 `/vendor/app`（不执行 `pm install` 避免双份注册）、重启由 PackageManager 扫描为纯系统应用；VoiceService 首次启动自动生成默认 `service-config.json`，重启后 `.bat` 自动执行 `pm grant local.lx04.doubao.screen android.permission.RECORD_AUDIO`（从 `/data/app` 切到 `/vendor/app` 后 UID 会变化，必须重新授予录音权限，否则 AudioFlinger 拒绝录音、KWS 无法就绪），开机后扫码填 Key 即可使用。
 - **全双工与多轮**：按官方 Python/Web demo 全程持续推 `input_audio_buffer.append`，不发 mute/unmute；连续对话界面，会话内完整累积，点「结束对话」或说退出词才关闭会话。
 - **双向语音唤醒**：开机豆包模式，本地 KWS 词表 `你好豆包`（主词）+ `回到小爱` + `小爱同学`（切换词）；喊「小爱同学」豆包让麦给原生小爱，小爱模式 APK 以 `ACTION_PASSIVE` 被动常驻监听只听「你好豆包」，喊即切回豆包并进入对话；会话中云端 ASR 识别「小爱同学」同样退出切小爱。

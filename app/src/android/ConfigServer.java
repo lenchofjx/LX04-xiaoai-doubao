@@ -236,6 +236,7 @@ public final class ConfigServer {
                 .put("websearch", ApiKeyStore.websearchEnabled())
                 .put("voice", ApiKeyStore.voiceType())
                 .put("enable_music", ApiKeyStore.musicEnabled())
+                .put("dialog_volume", ApiKeyStore.dialogVolume())
                 .put("ota_version", OtaClient.version())
                 .put("ota_code", OtaClient.code())
                 .put("ota_pending", OtaClient.pending())
@@ -293,6 +294,7 @@ public final class ConfigServer {
             String voice = form.containsKey("voice") ? form.get("voice") : new JSONObject(body).optString("voice", "");
             String musicRaw = form.containsKey("music") ? form.get("music") : new JSONObject(body).optString("music", "");
             String webRaw = form.containsKey("websearch") ? form.get("websearch") : new JSONObject(body).optString("websearch", "");
+            String volumeRaw = form.containsKey("volume") ? form.get("volume") : new JSONObject(body).optString("volume", "");
             if (!voice.isEmpty() && !ApiKeyStore.validVoice(voice)) return error("音色 ID 格式不正确");
             boolean music = "1".equals(musicRaw) || "true".equalsIgnoreCase(musicRaw);
             boolean web = "1".equals(webRaw) || "true".equalsIgnoreCase(webRaw);
@@ -300,6 +302,7 @@ public final class ConfigServer {
             if (!voice.isEmpty()) ApiKeyStore.setVoiceType(voice);
             if (!musicRaw.isEmpty()) ApiKeyStore.setMusic(music);
             if (!webRaw.isEmpty()) ApiKeyStore.setWebsearch(web);
+            if (!volumeRaw.isEmpty()) ApiKeyStore.setDialogVolume(Integer.parseInt(volumeRaw));
             return statusJson().put("ok", true).put("message", "已保存音色与能力设置，下次对话生效");
         } catch (Exception e) {
             return error("保存音色失败：" + e.getClass().getSimpleName());
@@ -383,7 +386,8 @@ public final class ConfigServer {
                         .put("type", "pcm").put("rate", 16000));
                 JSONObject output = new JSONObject()
                         .put("format", new JSONObject().put("type", "pcm_s16le").put("rate", 24000))
-                        .put("voice", ApiKeyStore.voiceType());
+                        .put("voice", ApiKeyStore.voiceType())
+                        .put("loudness", ApiKeyStore.dialogLoudness());
                 JSONObject session = new JSONObject().put("model", "1.2.6.1")
                         .put("instructions", "你是豆包。")
                         .put("audio", new JSONObject().put("input", input).put("output", output));
@@ -497,6 +501,10 @@ public final class ConfigServer {
                 + "<h2>能力开关</h2>"
                 + "<label><input id=\"music\" type=\"checkbox\"> 开启唱歌能力（说「唱首歌」由曲库演唱）</label>"
                 + "<label><input id=\"websearch\" type=\"checkbox\"> 开启联网能力（实时联网搜索，web_2.0）</label>"
+                + "<h2>对话音量（仅应用内，不改系统音量）</h2>"
+                + "<p>拉低可降低豆包播报响度，与音箱「设置」页滑块同步，下次对话生效。</p>"
+                + "<input id=\"volume\" type=\"range\" min=\"0\" max=\"100\" step=\"5\" value=\"80\" style=\"width:100%\">"
+                + "<div id=\"volumeVal\" style=\"font-size:12px\">80%</div>"
                 + "<button onclick=\"saveVoice()\">保存音色与能力设置</button>"
                 + "<div id=\"voiceMsg\"></div>"
                 + "<h2>手动升级固件</h2>"
@@ -540,7 +548,12 @@ public final class ConfigServer {
                 + "document.getElementById('voiceCustom').style.display=known?'none':'';"
                 + "document.getElementById('music').checked=!!d.enable_music;"
                 + "document.getElementById('websearch').checked=!!d.websearch;"
+                + "var vol=d.dialog_volume==null?80:d.dialog_volume;"
+                + "document.getElementById('volume').value=vol;"
+                + "document.getElementById('volumeVal').textContent=vol+'%';"
                 + "})}"
+                + "document.getElementById('volume').oninput=function(){"
+                + "document.getElementById('volumeVal').textContent=this.value+'%';};"
                 + "function show(d,id){var m=document.getElementById(id||'msg');m.textContent=d.message||'';"
                 + "m.className=d.ok?'ok':'bad';load()}"
                 + "function save(){var k=document.getElementById('key').value.trim();"
@@ -554,7 +567,8 @@ public final class ConfigServer {
                 + "if(v==='__custom__')v=document.getElementById('voiceCustom').value.trim();"
                 + "if(!v){show({ok:false,message:'请输入自定义音色 ID'},'voiceMsg');return;}"
                 + "api('/api/voice',{voice:v,music:document.getElementById('music').checked?'1':'0',"
-                + "websearch:document.getElementById('websearch').checked?'1':'0'})"
+                + "websearch:document.getElementById('websearch').checked?'1':'0',"
+                + "volume:document.getElementById('volume').value})"
                 + ".then(d=>show(d,'voiceMsg')).catch(e=>show({ok:false,message:'请求失败'},'voiceMsg'))}"
                 + "function clearKey(){if(!confirm('确定清除本机 API Key 并重置配置访问令牌？\\n清除后需重新扫码打开配置页，旧页面将失效。'))return;"
                 + "api('/api/clear',{}).then(function(d){show(d);"

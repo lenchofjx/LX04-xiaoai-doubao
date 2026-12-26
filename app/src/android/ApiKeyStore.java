@@ -21,6 +21,8 @@ public final class ApiKeyStore {
     public static File websearchFile() { return new File(dir(), "api_websearch"); }
     public static File voiceFile() { return new File(dir(), "voice_type"); }
     public static File musicFile() { return new File(dir(), "enable_music"); }
+    /** 应用内对话音量百分比（0~100，默认 100），与系统音量无关。 */
+    public static File dialogVolumeFile() { return new File(dir(), "api_dialog_volume"); }
 
     /** S2S 全双工主推音色（Vivi 2.0），也是出厂默认。 */
     public static final String DEFAULT_VOICE = "zh_female_vv_jupiter_bigtts";
@@ -134,6 +136,32 @@ public final class ApiKeyStore {
                 try (FileOutputStream out = new FileOutputStream(flag)) { out.write('1'); }
             }
         } else flag.delete();
+    }
+
+    /** 应用内对话音量 0~100（默认 80）。100% = 原基准响度，0% = 静音；不影响系统音量。 */
+    public static int dialogVolume() {
+        try {
+            File file = dialogVolumeFile();
+            if (!file.isFile()) return 80;
+            byte[] bytes = new byte[16];
+            FileInputStream in = new FileInputStream(file);
+            int n = in.read(bytes);
+            in.close();
+            int value = Integer.parseInt(new String(bytes, 0, Math.max(0, n), StandardCharsets.US_ASCII).trim());
+            return Math.max(0, Math.min(100, value));
+        } catch (Exception e) { return 100; }
+    }
+
+    public static void setDialogVolume(int value) throws Exception {
+        if (value < 0 || value > 100) throw new IllegalArgumentException("对话音量需在 0~100 之间");
+        try (FileOutputStream out = new FileOutputStream(dialogVolumeFile())) {
+            out.write(Integer.toString(value).getBytes(StandardCharsets.US_ASCII));
+        }
+    }
+
+    /** 云端 audio.output.loudness 范围 [-50,100]，0=默认；与端侧数字增益叠加使用。 */
+    public static int dialogLoudness() {
+        return (int) Math.round(-50.0 * (100 - dialogVolume()) / 100.0);
     }
 
     public static String mask(String key) {

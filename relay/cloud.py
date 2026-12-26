@@ -25,13 +25,14 @@ def read_key():
 DEFAULT_VOICE = 'zh_female_vv_jupiter_bigtts'
 
 
-def session_create(voice=DEFAULT_VOICE, enable_music=False, enable_websearch=False):
+def session_create(voice=DEFAULT_VOICE, enable_music=False, enable_websearch=False, loudness=0):
     session = {
         'model': '1.2.6.1',
         'instructions': '你是豆包，请用中文自然、简短地回答，每次一到三句话。',
         'audio': {'input': {'format': {'type': 'pcm', 'rate': 16000}},
                   'output': {'format': {'type': 'pcm', 'rate': 24000},
-                             'voice': voice or DEFAULT_VOICE}}}
+                             'voice': voice or DEFAULT_VOICE,
+                             'loudness': int(loudness)}}}
     msg = {'type': 'session.create', 'session': session}
     # extension 必须与 session 平级（顶层），与官方 Python/Web demo 一致
     extra = {}

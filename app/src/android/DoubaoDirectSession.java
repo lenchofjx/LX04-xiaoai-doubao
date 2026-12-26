@@ -61,7 +61,8 @@ public final class DoubaoDirectSession {
                 .put("type", "pcm").put("rate", SAMPLE_RATE));
         JSONObject output = new JSONObject()
                 .put("format", new JSONObject().put("type", "pcm_s16le").put("rate", OUTPUT_RATE))
-                .put("voice", ApiKeyStore.voiceType());
+                .put("voice", ApiKeyStore.voiceType())
+                .put("loudness", ApiKeyStore.dialogLoudness());
         JSONObject session = new JSONObject()
                 .put("id", UUID.randomUUID().toString())
                 .put("model", "1.2.6.1")
@@ -311,6 +312,10 @@ public final class DoubaoDirectSession {
                 if (parsed >= 0.5 && parsed <= 2.0) outGain = parsed;
             }
         } catch (Exception ignored) {}
+        // 应用内对话音量（0~100%，默认 100%）与系统音量无关，叠加在既有机型增益之上。
+        outGain = outGain * (ApiKeyStore.dialogVolume() / 100.0);
+        System.out.println("VOLUME_CFG percent=" + ApiKeyStore.dialogVolume()
+                + " loudness=" + ApiKeyStore.dialogLoudness() + " play_gain=" + String.format("%.2f", outGain));
 
         // 采集通路对齐（1.4.7 起为默认）：与待机 WakeEndpoint 统一为
         // VOICE_COMMUNICATION + MONO + AcousticEchoCanceler，并让 AudioTrack 与
@@ -362,6 +367,11 @@ public final class DoubaoDirectSession {
         final AtomicLong cancelStarted = new AtomicLong(0);
         final AtomicLong lastBarge = new AtomicLong(0);
         final AtomicLong speakingSince = new AtomicLong(0);
+        // 云端 ASR 判停兜底：若已收到 started/delta 但迟迟无 completed，
+        // 本地检测到持续静音后主动发官方 input_audio_buffer.commit 推一把。
+        final AtomicBoolean asrActive = new AtomicBoolean(false);
+        final AtomicBoolean asrCommitSent = new AtomicBoolean(false);
+        final AtomicLong asrStarted = new AtomicLong(0);
         final AtomicLong playBase = new AtomicLong(playback.getPlaybackHeadPosition() & 0xffffffffL);
         final ScreenText screen = new ScreenText();
         final long[] lastScreen = {0};
@@ -419,6 +429,20 @@ public final class DoubaoDirectSession {
                         // 避免「自己打断自己」；这里只保留事件日志便于诊断。
                         if ("conversation.item.input_audio_transcription.started".equals(kind)) {
                             System.out.println("DIRECT_USER_SPEECH cloud_started");
+                            asrActive.set(true);
+                            asrCommitSent.set(false);
+                            asrStarted.set(SystemClock.elapsedRealtime());
+                        }
+                        if (kind.endsWith("input_audio_transcription.delta") && !asrActive.get()) {
+                            asrActive.set(true);
+                            asrCommitSent.set(false);
+                            asrStarted.set(SystemClock.elapsedRealtime());
+                        }
+                        if (kind.endsWith("input_audio_transcription.completed")
+                                || kind.endsWith("input_audio_transcription.failed")
+                                || "response.created".equals(kind)) {
+                            asrActive.set(false);
+                            asrCommitSent.set(false);
                         }
                         boolean changed = screen.event(event);
                         if (changed) {
@@ -530,8 +554,8 @@ public final class DoubaoDirectSession {
             ByteArrayOutputStream partial = new ByteArrayOutputStream();
             final int step = legacyMic ? 2 : 1;
             final double inputGain = legacyMic ? 12.0 : 1.0;
-            double bargeSumSq = 0;
-            int bargeFilled = 0, loudBlocks = 0;
+            double bargeSumSq = 0, endSumSq = 0;
+            int bargeFilled = 0, loudBlocks = 0, endFilled = 0, silentBlocks = 0;
             while (running.get() && SessionControl.enabled && SystemClock.elapsedRealtime() < deadline) {
                 long now = SystemClock.elapsedRealtime();
                 if (cancelPending.get() && now - cancelStarted.get() > CANCEL_ACK_TIMEOUT_MS) {
@@ -576,6 +600,7 @@ public final class DoubaoDirectSession {
                     int sendSample = gateSilence ? 0 : amplified;
                     partial.write(sendSample & 0xff);
                     partial.write((sendSample >>> 8) & 0xff);
+                    endSumSq += (double) sendSample * sendSample;
                     // 本地人声插话兜底：播报期仅靠 RMS 判定，不依赖固定唤醒词。
                     boolean bargeActive = gateSilence
                             && now - speakingSince.get() > LOCAL_BARGE_GRACE_MS
@@ -603,6 +628,22 @@ public final class DoubaoDirectSession {
                     } else {
                         bargeSumSq = 0; bargeFilled = 0; loudBlocks = 0;
                     }
+                }
+                endFilled += count;
+                if (endFilled >= 320) {
+                    double endRms = Math.sqrt(endSumSq / endFilled);
+                    if (asrActive.get() && !asrCommitSent.get() && !speaking.get()
+                            && now - asrStarted.get() > 2500 && endRms < 180) {
+                        if (++silentBlocks >= 40) {
+                            asrCommitSent.set(true);
+                            silentBlocks = 0;
+                            synchronized (ws) {
+                                ws.sendText("{\"type\":\"input_audio_buffer.commit\"}");
+                            }
+                            System.out.println("DIRECT_ASR_COMMIT_SENT rms=" + (int) endRms);
+                        }
+                    } else silentBlocks = 0;
+                    endSumSq = 0; endFilled = 0;
                 }
                 byte[] buffered = partial.toByteArray();
                 int usable = buffered.length / PACKET_BYTES * PACKET_BYTES;

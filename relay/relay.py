@@ -35,6 +35,7 @@ async def conversation(reader, writer, token, seconds, report, *, stop_on_goodby
         voice = 'zh_female_vv_jupiter_bigtts'
     enable_music = bool(hello.get('music', False))
     enable_websearch = bool(hello.get('websearch', False))
+    loudness = int(hello.get('loudness', 0))
     # 端侧切到 VOICE_COMMUNICATION+MONO 后电平与直连一致（HAL 已内置 AEC/AGC），
     # 沿用老 MIC 通路的 ×12 会削波并放大残余回声；旧包不上报 capture 时保持 12 向后兼容。
     capture = str(hello.get('capture', 'mic'))
@@ -46,6 +47,7 @@ async def conversation(reader, writer, token, seconds, report, *, stop_on_goodby
     speaking = False; sequence = 0; waiting_ack = None; response_has_audio = False; resume_at = 0.0
     cancel_pending=False; suppress_output=False; cancel_started=0.0
     last_barge=0.0; loud_blocks=0; speaking_since=0.0
+    asr_active=False; asr_commit_sent=False; asr_started=0.0; silent_packets=0
     decoder = OutputDecoder()
     last_activity = time.monotonic()
     screen = ScreenText(greeting); screen_state='listening'; last_screen_sent=0.0
@@ -64,7 +66,7 @@ async def conversation(reader, writer, token, seconds, report, *, stop_on_goodby
             async with send_lock:
                 await ws.send(json.dumps(message, ensure_ascii=False))
 
-        await send(session_create(voice, enable_music, enable_websearch))
+        await send(session_create(voice, enable_music, enable_websearch, loudness))
         while True:
             event = json.loads(await asyncio.wait_for(ws.recv(), 10))
             if event.get('type') == 'error':
@@ -77,7 +79,7 @@ async def conversation(reader, writer, token, seconds, report, *, stop_on_goodby
         await send({'type': 'speech_text_buffer.commit', 'text': greeting})
 
         async def microphone():
-            nonlocal speaking, waiting_ack, resume_at, last_activity, cancel_pending, suppress_output, cancel_started, last_barge, loud_blocks, speaking_since
+            nonlocal speaking, waiting_ack, resume_at, last_activity, cancel_pending, suppress_output, cancel_started, last_barge, loud_blocks, speaking_since, asr_active, asr_commit_sent, asr_started, silent_packets
             while True:
                 kind, body = await read_frame(reader)
                 if kind == END:
@@ -113,17 +115,18 @@ async def conversation(reader, writer, token, seconds, report, *, stop_on_goodby
                     # 官方全双工流程：全程持续发送，不 mute/unmute，云端自行判停与插话。
                     await send({'type': 'input_audio_buffer.append', 'audio': base64.b64encode(packet).decode()})
                     report['uploaded_mono_packets'] += 1
+                    samples = struct.unpack('<%dh' % (len(packet) // 2), packet)
+                    rms = math.sqrt(sum(v * v for v in samples) / max(1, len(samples)))
+                    now = time.monotonic()
                     # 本地人声插话兜底（不依赖固定唤醒词）：播报期连续 3 包超过门限即打断
-                    if speaking and not cancel_pending and time.monotonic() - speaking_since > 2.0 \
-                            and time.monotonic() - last_barge > 6.0:
-                        samples = struct.unpack('<%dh' % (len(packet) // 2), packet)
-                        rms = math.sqrt(sum(v * v for v in samples) / max(1, len(samples)))
+                    if speaking and not cancel_pending and now - speaking_since > 2.0 \
+                            and now - last_barge > 6.0:
                         # 与端侧门控判据统一：2600 门限/120ms/2s 宽限/6s 冷却，
                         # 挡住残余回声自打断，正常音量说话仍能打断。
                         loud_blocks = loud_blocks + 1 if rms > 2600 else 0
                         if loud_blocks >= 6:
                             cancel_pending = True; suppress_output = True
-                            cancel_started = time.monotonic(); last_barge = cancel_started
+                            cancel_started = now; last_barge = now
                             loud_blocks = 0
                             await write_frame(writer, RESET, b'')
                             await send({'type': 'response.cancel'})
@@ -131,13 +134,29 @@ async def conversation(reader, writer, token, seconds, report, *, stop_on_goodby
                             print('RELAY_LOCAL_BARGE_TRIGGER rms=%d' % rms, flush=True)
                     else:
                         loud_blocks = 0
+                    # 云端 ASR 判停兜底：已 started/delta 但迟迟无 completed，
+                    # 本地持续静音 800ms 后主动发官方 input_audio_buffer.commit。
+                    if asr_active and not asr_commit_sent and not speaking \
+                            and now - asr_started > 2.5 and rms < 180:
+                        silent_packets += 1
+                        if silent_packets >= 40:
+                            asr_commit_sent = True; silent_packets = 0
+                            await send({'type': 'input_audio_buffer.commit'})
+                            print('RELAY_ASR_COMMIT_SENT rms=%d' % rms, flush=True)
+                    else:
+                        silent_packets = 0
 
         async def responses():
-            nonlocal speaking, sequence, waiting_ack, response_has_audio, last_activity, cancel_pending, suppress_output, decoder, resume_at
+            nonlocal speaking, sequence, waiting_ack, response_has_audio, last_activity, cancel_pending, suppress_output, decoder, resume_at, asr_active, asr_commit_sent, asr_started
             async for raw in ws:
                 event = json.loads(raw); kind = event.get('type', '')
                 if kind.endswith(('input_audio_transcription.started','input_audio_transcription.delta')):
                     last_activity=time.monotonic()
+                    if not asr_active:
+                        asr_active=True; asr_commit_sent=False; asr_started=time.monotonic()
+                if kind.endswith(('input_audio_transcription.completed','input_audio_transcription.failed')) \
+                        or kind=='response.created':
+                    asr_active=False; asr_commit_sent=False
                 if kind=='response.canceled':
                     if not cancel_pending and not screen.response_allowed(event):continue
                     screen.interrupt()

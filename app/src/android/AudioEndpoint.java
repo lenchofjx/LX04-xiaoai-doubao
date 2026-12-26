@@ -85,6 +85,7 @@ public final class AudioEndpoint {
         hello.put("voice", ApiKeyStore.voiceType());
         hello.put("music", ApiKeyStore.musicEnabled());
         hello.put("websearch", ApiKeyStore.websearchEnabled());
+        hello.put("loudness", ApiKeyStore.dialogLoudness());
         // 采集通路标识：VC = VOICE_COMMUNICATION + MONO（HAL 内置 AEC，电平与直连一致），
         // 中转据此把 PcmAdapter 增益从老 MIC 通路的 12 降到 1，避免削波与回声。
         hello.put("capture", "vc");
@@ -140,8 +141,23 @@ public final class AudioEndpoint {
                 }
             }
         }catch(Throwable ignored){}
+        // 应用内对话音量（0~100%，默认 100%，与系统音量无关），叠加在机型补偿之上。
+        int volumePercent=80;
+        try{
+            File vf=new File(filesDir,"api_dialog_volume");
+            if(vf.isFile()){
+                String s;
+                try(java.io.BufferedReader r=new java.io.BufferedReader(
+                        new java.io.InputStreamReader(new FileInputStream(vf),StandardCharsets.UTF_8))){
+                    s=r.readLine();
+                }
+                if(s!=null)volumePercent=Math.max(0,Math.min(100,Integer.parseInt(s.trim())));
+            }
+        }catch(Throwable ignored){}
+        outGain=outGain*(volumePercent/100.0);
         final double PLAY_GAIN=outGain;
         System.out.println("OUT_CFG stream="+(useMusicStream?"MUSIC":"VOICE_CALL")+" gain="+PLAY_GAIN);
+        System.out.println("VOLUME_CFG percent="+volumePercent);
         // 音量档位不在这里设：本 APK 没有 MODIFY_AUDIO_SETTINGS 权限，setStreamVolume 会被拒。
         // 改由守护脚本 doubao_toggle.sh 在「切入豆包模式」时用 shell 域的 media volume 抬到 16/20
         // （实测小爱会自己把档位改回 9~10，所以每次切入都补一次）。

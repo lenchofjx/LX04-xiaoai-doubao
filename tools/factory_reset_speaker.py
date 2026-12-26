@@ -27,6 +27,7 @@ RESET_FILES = [
     "api_websearch",    # optional web search flag
     "voice_type",       # restore default Vivi 2.0 voice
     "enable_music",     # restore singing capability to off
+    "api_dialog_volume",  # restore in-app dialog volume to 80%
 ]
 
 
