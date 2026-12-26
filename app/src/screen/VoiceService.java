@@ -80,7 +80,19 @@ public final class VoiceService extends Service {
                     WakeWords.apply(getFilesDir(),wakeId);
                     try {Class.forName("SessionControl").getField("wakeWordId").set(null,wakeId);}catch(Exception ignored){}
                     File config=new File(getFilesDir(),"service-config.json");
-                    if(!config.isFile())throw new IllegalStateException("Service config missing");
+                    if(!config.isFile()) {
+                        // 首次系统应用安装（刚刷完原厂包）时配置文件还不存在，自动生成默认直连配置：
+                        // 8080 配置页即可打开并由买家填写自己的火山引擎 API Key，无需电脑预置文件。
+                        byte[] nonce=new byte[16];new java.security.SecureRandom().nextBytes(nonce);
+                        StringBuilder hex=new StringBuilder();
+                        for(byte b:nonce)hex.append(String.format("%02x",b&0xff));
+                        String defaults="{\"host\":\"127.0.0.1\",\"port\":18878,\"token\":\""
+                            +hex+"\",\"seconds\":0,\"voice_interrupt\":false}";
+                        try(FileOutputStream out=new FileOutputStream(config)) {
+                            out.write(defaults.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        }
+                        Log.i("DoubaoService","generated default service-config.json");
+                    }
                     // 第二个 KWS 用独立目录：主词 wake.txt 一个字节都不动，切换词不会抢 beam。
                     File switchModel=prepareSwitchModel(model);
                     File reqInt=new File(getFilesDir(),"doubao_switch.req");
