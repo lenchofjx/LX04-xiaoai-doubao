@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# 豆包中转常驻看门狗（NAS 盒子 / Termux）
+# 豆包中转常驻看门狗（局域网盒子 / Termux）
 #   - relay 进程一退出就重拉（崩溃、监听 socket 失效主动退出都算）
 #   - 日志轮转：超过 8MB 原地截断只保留末尾 100 行，另有后台每 20 秒巡检。
 #     2026-12-09 事故：asyncio accept 异常无限重试，16 小时把 relay_launch.log
@@ -26,7 +26,15 @@ rotate_log() {
 # 后台监控：即便 relay 卡在异常循环里不退出，也不会再把磁盘写满
 ( while true; do sleep 20; rotate_log; done ) &
 MON=$!
-trap 'kill $MON 2>/dev/null' 0
+# Web 配置服务（8088）：配置/清除中转 API Key，与音频 relay 独立，崩溃自动重拉
+CLOG=relay_config.log
+( while true; do
+    python -u relay_config.py >> "$CLOG" 2>&1
+    echo "[config-guard] $(date) relay_config exited rc=$?, restart in 3s" >> "$CLOG"
+    sleep 3
+  done ) &
+CFG=$!
+trap 'kill $MON $CFG 2>/dev/null' 0
 
 while true; do
     rotate_log
