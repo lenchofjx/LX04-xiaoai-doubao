@@ -224,12 +224,17 @@ h uí d ào x iǎo ài qǐ lái :3.0 #0.10 @回到小爱起来
 
 - **模式判定**：`files/relay_mode` 不存在即默认端侧直连；存在即切局域网中转。设置页人工切换，不做双 APK。
 - **扫码配置**：音箱 8080 本机页面固定为 `http://<音箱IP>:8080/update`（IP 动态获取，ZXing 二维码即此地址）；页面免 token 打开并内嵌当前访问令牌供 `/api/*` 调用，API 无令牌返回 403。手机扫码填 Key、自检、清除并轮换令牌、切模式、切换音色与唱歌开关、上传 APK 手动升级。
-- **音色与唱歌**：配置页预设 S2S 全双工主推的 Vivi / 小何 / 云舟 / 小天 2.0 及中英 / 美式英语音色，支持自定义复刻音色 ID；打开唱歌开关后通过 `session.extension.dialog.extra.enable_music=true` 透传，直连与中转两条链路均生效，发货重置恢复默认 Vivi 2.0、唱歌关闭。
+- **音色与唱歌能力（v1.4.22）**：APP 设置抽屉与 Web 配置页共用「音色选择」下拉（Vivi 2.0、小何 3.0、团子 3.0、少儿故事 3.0、云舟 3.0、小天 3.0、小何 2.0、云舟 2.0、Tim/Dacey 3.0，另支持自定义复刻音色 ID）与「唱歌 / 联网」两个独立开关，选中高亮并同步显示版本号。`enable_music` 与 `enable_volc_websearch` 位于 `session.create` **顶层** `extension.dialog.extra`（与 `session` 平级，放在 `session` 内会被静默忽略），同一 Seeduplex 1.2.6.1 全双工会话内即可曲库唱歌、联网搜索并保留多轮对话与插话；发货重置恢复默认音色、唱歌与联网关闭。
 - **发货重置**：`python tools/factory_reset_speaker.py --ip <SPEAKER-IP>`（或 `--serial <USB-SERIAL>`）仅清除白名单凭证与标记，恢复默认直连并输出新配置地址。
 - **手动 OTA**：配置页上传 APK，校验同签名与 `assets/ota_version.txt`（`name|code|min_code`）防降级，root 守护 30 秒 watchdog 静默 `pm install -r`；无后台自动检测。
 - **系统应用与部署**：`python tools/deploy_lx04.py --serial <USB-SERIAL> --system-app --reboot` 将 APK 装为 `/vendor/app/Doubao/Doubao.apk` 并部署 4 个守护文件；`--apk-only` 日常覆盖安装，`--check` 只读核对。
-- **音量**：播报走 `STREAM_VOICE_CALL`（混音器恒 0 dB），`/sdcard/doubao_vol` 基准 13/20（v1.4.7 起，≈65%）每次切入补；`tools/set_volume.py` 查看与调整。
+- **音量与播放流**：默认播报走 `STREAM_VOICE_CALL`（混音器 0 dB），`/sdcard/doubao_vol` 基准 13/20 每次切入补；若本机 HAL AEC 只参考 `STREAM_MUSIC`（如 250），在 `files/use_music_stream` 建标记即切 MUSIC 流，守护脚本将 stream 3 拉满 20/20，APK 侧默认 4× 数字补偿 ROM 固定 −12 dB 衰减，可用 `files/out_gain` 覆盖；`tools/set_volume.py` 查看与调整。
 - **一键刷机包**：定制 `vendor.img`（268 MiB ext4）含系统应用与守护脚本，已裁剪停用系统应用；放在原厂刷机 exe 同级同名目录即可覆盖壳内虚拟文件。仓库不分发刷机 exe 与厂商固件。
+
+### v1.4.9~1.4.22 交付基线（APK 1.4.22 / 129）
+- **全双工与多轮**：按官方 Python/Web demo 全程持续推 `input_audio_buffer.append`，不发 mute/unmute；连续对话界面，会话内完整累积，点「结束对话」或说退出词才关闭会话。
+- **双向语音唤醒**：开机豆包模式，本地 KWS 词表 `你好豆包`（主词）+ `回到小爱` + `小爱同学`（切换词）；喊「小爱同学」豆包让麦给原生小爱，小爱模式 APK 以 `ACTION_PASSIVE` 被动常驻监听只听「你好豆包」，喊即切回豆包并进入对话；会话中云端 ASR 识别「小爱同学」同样退出切小爱。
+- **回声与自打断治理**：两台播报期上行送纯静音（全 0 帧保活），本地高置信度 VAD（209 门限 2200 / 250 门限 2800 / 中转 2600，连续 120ms、2s 宽限、6s 冷却）独立判定插话并瞬时开闸 + `response.cancel`；云端 `transcription.started/completed` 不再无条件打断。250 中转采集与音量通路对齐直连版（`VOICE_COMMUNICATION + MONO` + HAL AEC + `capture=vc` 增益 1.0 + MUSIC 流 4× 补偿）。
 
 ### v1.4 会话收敛（APK 1.4.4 / 111）
 

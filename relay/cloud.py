@@ -22,50 +22,27 @@ def read_key():
     return value
 
 
-def websearch_dialog():
-    """联网搜索。平台内置能力，透传在 session.create 的 extension.dialog 里，
-    模型自己判断要不要搜，全程不打断语音——所以比外挂搜索延迟小得多。
-
-    只有 `.secrets/volc-search-key` 存在才开：没在控制台开通「融合信息搜索 API」
-    时带这个字段会直接返回 42000020（volc_websearch_api_key is required），
-    把整条会话拖死。没密钥就是原来的纯端到端行为，零回归。
-    """
-    path = ROOT / '.secrets/volc-search-key'
-    if not path.is_file():
-        return None
-    key = path.read_text().strip()
-    if not key or any(c.isspace() for c in key):
-        return None
-    dialog = {
-        'enable_volc_websearch': True,
-        # web_custom_api = 豆包搜索 Custom（国内，快约 350ms）；web_global_api = 全球版
-        'volc_websearch_type': os.environ.get('VOLC_WEBSEARCH_TYPE', 'web_custom_api'),
-        'volc_websearch_api_key': key,
-    }
-    # 传了城市，模型答「今天天气」这类问题才准；不传也能用，但定位靠 IP。
-    location = os.environ.get('VOLC_WEBSEARCH_CITY', '').strip()
-    if location:
-        dialog['location'] = {'city': location}
-    return dialog
-
-
 DEFAULT_VOICE = 'zh_female_vv_jupiter_bigtts'
 
 
-def session_create(voice=DEFAULT_VOICE, enable_music=False):
-    message = {'type': 'session.create', 'session': {
+def session_create(voice=DEFAULT_VOICE, enable_music=False, enable_websearch=False):
+    session = {
         'model': '1.2.6.1',
         'instructions': '你是豆包，请用中文自然、简短地回答，每次一到三句话。',
         'audio': {'input': {'format': {'type': 'pcm', 'rate': 16000}},
                   'output': {'format': {'type': 'pcm', 'rate': 24000},
-                             'voice': voice or DEFAULT_VOICE}}}}
-    dialog = websearch_dialog() or {}
+                             'voice': voice or DEFAULT_VOICE}}}
+    msg = {'type': 'session.create', 'session': session}
+    # extension 必须与 session 平级（顶层），与官方 Python/Web demo 一致
+    extra = {}
     if enable_music:
-        dialog['enable_music'] = True
-    if dialog:
-        # extension 是 session 的同级字段，不是它的子字段（见了文档示例）。
-        message['extension'] = {'dialog': dialog}
-    return message
+        extra['enable_music'] = True
+    if enable_websearch:
+        extra['enable_volc_websearch'] = True
+        extra['volc_websearch_type'] = 'web_2.0'
+    if extra:
+        msg['extension'] = {'dialog': {'extra': extra}}
+    return msg
 
 
 def connection():

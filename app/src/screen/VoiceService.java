@@ -16,8 +16,10 @@ import java.io.InputStream;
 
 /** Foreground, boot-started local wake recognizer. Cloud connection starts on wake. */
 public final class VoiceService extends Service {
-    /** 让出麦克风（进程与唤醒模型都保留），给固件唤醒 mivpm 用 */
+    /** 让出麦克风（进程与唤醒模型都保留），给固件唤醒 mivpm 用（过渡期/回退） */
     public static final String ACTION_PAUSE="local.lx04.doubao.screen.action.PAUSE";
+    /** 小爱模式被动常驻监听：与小爱 DSP 并行，只听主词补「小爱→豆包」 */
+    public static final String ACTION_PASSIVE="local.lx04.doubao.screen.action.PASSIVE";
     /** 重新占用麦克风，模型已在内存，只重建 AudioRecord */
     public static final String ACTION_RESUME="local.lx04.doubao.screen.action.RESUME";
     /** 【2026-12-11】界面切换唤醒词：重写词表并请求引擎重建 */
@@ -36,11 +38,15 @@ public final class VoiceService extends Service {
     private static void setPaused(boolean value) {
         try {Class.forName("SessionControl").getField("paused").setBoolean(null,value);}catch(Exception ignored){}
     }
+    private static void setPassive(boolean value) {
+        try {Class.forName("SessionControl").getField("passive").setBoolean(null,value);}catch(Exception ignored){}
+    }
     @Override public void onCreate() {
         super.onCreate();running=true;
-        // 进程被系统回收后重建（START_STICKY）时，静态 paused 会丢。落盘记住，
-        // 否则「小爱模式」下被重建的豆包会自己开麦，把小爱顶聋。
+        // 进程被系统回收后重建（START_STICKY）时，静态标志会丢。落盘记住，
+        // 否则「小爱模式」下被重建的豆包会切回豆包模式抢麦或丢失语音入口。
         setPaused(new File(getFilesDir(),"paused").isFile());
+        setPassive(new File(getFilesDir(),"passive").isFile());
         NotificationManager manager=(NotificationManager)getSystemService(NOTIFICATION_SERVICE);
         manager.createNotificationChannel(new NotificationChannel("voice","豆包本地唤醒",NotificationManager.IMPORTANCE_LOW));
         PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,ConversationActivity.class),PendingIntent.FLAG_UPDATE_CURRENT);
@@ -95,9 +101,19 @@ public final class VoiceService extends Service {
     @Override public int onStartCommand(Intent intent,int flags,int startId) {
         if(intent!=null) {
             String action=intent.getAction();
-            if(ACTION_PAUSE.equals(action)) {setPaused(true);rememberPaused(true);broadcastMode("xiaoai");Log.i("DoubaoService","PAUSE mic released");}
-            else if(ACTION_RESUME.equals(action)) {
+            if(ACTION_PAUSE.equals(action)) {
+                setPaused(true);setPassive(false);rememberPaused(true);rememberPassive(false);
+                broadcastMode("xiaoai");Log.i("DoubaoService","PAUSE mic released");
+            }
+            else if(ACTION_PASSIVE.equals(action)) {
+                // 小爱模式：放掉暂停，进入只听主词的被动常驻监听，与小爱 DSP 并行。
                 setPaused(false);rememberPaused(false);
+                setPassive(true);rememberPassive(true);
+                broadcastMode("xiaoai");
+                Log.i("DoubaoService","PASSIVE listen only (小爱->豆包语音入口就绪)");
+            }
+            else if(ACTION_RESUME.equals(action)) {
+                setPaused(false);rememberPaused(false);setPassive(false);rememberPassive(false);
                 // 切回豆包后立刻清掉「回到小爱」的 5 秒抑制窗口，
                 // 否则切回来后的第一句「豆包」会被当成切换尾音吞掉。
                 try {Class.forName("WakeEndpoint").getMethod("clearSwitchCooldown").invoke(null);}catch(Exception ignored){}
@@ -138,6 +154,10 @@ public final class VoiceService extends Service {
     }
     private void rememberPaused(boolean value) {
         File marker=new File(getFilesDir(),"paused");
+        try {if(value)marker.createNewFile();else marker.delete();}catch(Exception ignored){}
+    }
+    private void rememberPassive(boolean value) {
+        File marker=new File(getFilesDir(),"passive");
         try {if(value)marker.createNewFile();else marker.delete();}catch(Exception ignored){}
     }
 

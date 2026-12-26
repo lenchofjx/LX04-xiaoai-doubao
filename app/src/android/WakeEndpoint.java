@@ -400,7 +400,18 @@ public final class WakeEndpoint {
                     boolean isSwitch=isSwitchWord(hitWord);
                     long now=SystemClock.elapsedRealtime();
                     probe("WAKE_DECIDE word="+hitWord+" switch="+isSwitch
-                        +" cost_ms="+(now-tHit));
+                        +" passive="+SessionControl.passive+" cost_ms="+(now-tHit));
+                    if(SessionControl.passive) {
+                        // 小爱模式被动常驻监听：只补「小爱→豆包」这一条语音入口。
+                        // 「小爱同学 / 回到小爱」在这里必须忽略（否则小爱唤醒会被豆包抢走），
+                        // 主词命中则写 doubao 请求让守护进程切回豆包模式，并立刻进入会话。
+                        if(isSwitch) {engine.reset();continue;}
+                        lastSwitchAt=now;
+                        engine.reset();
+                        writeRequest(reqExt,reqInt,"doubao");
+                        System.out.println("VOICE_SWITCH 小爱->豆包 主词="+hitWord+" 请求已写入");
+                        UiBridge.state("connecting",true,true);return WAKE;
+                    }
                     if(isSwitch && now-lastSwitchAt>SWITCH_COOLDOWN_MS) {
                         lastSwitchAt=now;
                         engine.reset();
@@ -442,7 +453,7 @@ public final class WakeEndpoint {
 
     /** 把一个「目标模式」写进请求文件。两条路径都写：/sdcard 外部私有目录（守护进程好读）
      *  与 app 内部私有目录（绝对可写）。任一成功即可，守护进程会轮询两者。 */
-    private static void writeRequest(String a,String b,String target) {
+    public static void writeRequest(String a,String b,String target) {
         for(String path:new String[]{a,b}) {
             if(path==null||path.isEmpty())continue;
             try(FileOutputStream out=new FileOutputStream(path)) {

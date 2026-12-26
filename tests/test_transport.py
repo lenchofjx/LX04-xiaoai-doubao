@@ -147,7 +147,7 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                 await relay.conversation(reader, None, 'expected', 10, {})
             cloud.assert_not_called()
 
-    async def test_half_duplex_drops_playback_capture_and_resumes_after_ack(self):
+    async def test_full_duplex_keeps_uploading_during_playback(self):
         reader = asyncio.StreamReader()
         reader.feed_data(frame(HELLO, json.dumps({'token':'test','version':1,'rate':16000,'channels':2}).encode()))
         capture = struct.pack('<hh', 100, 100) * 320
@@ -187,12 +187,14 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(relay.conversation(reader,Writer(),'test',10,report),3)
         await asyncio.gather(*pending)
         self.assertEqual(report['captured_stereo_bytes'],2560)
-        self.assertEqual(report['uploaded_mono_packets'],1)
+        # 官方全双工流程：播报期间持续推流，不发 mute/unmute
+        self.assertEqual(report['uploaded_mono_packets'],2)
         self.assertEqual(report['playback_turns_completed'],1)
         self.assertTrue(report['cloud_session_closed_cleanly'])
         types=[x['type'] for x in cloud.sent]
-        self.assertLess(types.index('input_audio_mute.commit'),types.index('input_audio_unmute.commit'))
-        self.assertEqual(types.count('input_audio_buffer.append'),1)
+        self.assertNotIn('input_audio_mute.commit',types)
+        self.assertNotIn('input_audio_unmute.commit',types)
+        self.assertEqual(types.count('input_audio_buffer.append'),2)
 
 
 if __name__=='__main__': unittest.main()

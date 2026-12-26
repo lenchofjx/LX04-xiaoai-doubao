@@ -9,12 +9,16 @@ import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.ScrollView;
+import android.widget.Spinner;
+import android.widget.ArrayAdapter;
+import android.widget.AdapterView;
 
 /** A pinned previous-turn summary above one prominent current-turn card. */
 public final class ConversationActivity extends Activity {
@@ -29,6 +33,32 @@ public final class ConversationActivity extends Activity {
     /** 方案 A 设置抽屉：收纳全部次要入口，顶栏只留一个「设置」。 */
     LinearLayout settingsOverlay;
     TextView keyStatus, configUrlView, selfTestResult, modeDirect, modeRelay;
+    TextView voiceStatus, musicToggle, webToggle, appVersion;
+    Spinner voiceSpinner, wakeSpinner;
+    AdapterView.OnItemSelectedListener voiceListener, wakeListener;
+    /** 与 Web 配置页 VOICES 下拉保持一致的预设音色。 */
+    static final String[] VOICE_IDS={
+        "zh_female_vv_jupiter_bigtts",
+        "multi_female_xiaohe_taiwan_v3_uranus_bigtts",
+        "multi_female_tuanzi_v3_uranus_bigtts",
+        "multi_female_shaoergushi_v3_uranus_bigtts",
+        "multi_male_m191_v3_uranus_bigtts",
+        "multi_male_taocheng_v3_uranus_bigtts",
+        "zh_female_xiaohe_jupiter_bigtts",
+        "zh_male_yunzhou_jupiter_bigtts",
+        "multi_male_tim_v3_uranus_bigtts",
+        "multi_female_dacey_v3_uranus_bigtts"};
+    static final String[] VOICE_LABELS={
+        "Vivi 2.0 · 活泼女声（默认）",
+        "小何 3.0 · 甜美陪聊",
+        "团子 3.0 · 通用女声",
+        "少儿故事 3.0 · 儿童故事",
+        "云舟 3.0 · 清爽男声",
+        "小天 3.0 · 磁性男声",
+        "小何 2.0 · 甜美女声",
+        "云舟 2.0 · 清爽男声",
+        "Tim 3.0 · 美式英语男声",
+        "Dacey 3.0 · 美式英语女声"};
     ImageView qrImage;
     /** 灵敏度五档按钮，选中态要高亮，所以留着引用重建。 */
     LinearLayout sensitivityRow;
@@ -139,6 +169,12 @@ public final class ConversationActivity extends Activity {
             keyStatus.setTextColor(Color.parseColor((configured||!isDirect)?"#83DDC7":"#D7B47B"));
         }
         refreshModeRow(isDirect);
+        refreshVoicePanel();
+        if(appVersion!=null){
+            String v=(String)callDefault("OtaClient","version",new Class<?>[0]);
+            Integer c=(Integer)callDefault("OtaClient","code",new Class<?>[0]);
+            appVersion.setText("v"+(v==null?"?":v)+(c==null?"":"|"+c));
+        }
         String url=(String)callDefault("ConfigServer","configUrl",new Class<?>[0]);
         if(configUrlView!=null&&url!=null)configUrlView.setText(url);
         try {
@@ -154,29 +190,64 @@ public final class ConversationActivity extends Activity {
         modeRelay.setTextColor(Color.parseColor(isDirect?"#C3D0E2":"#0C1421"));
         modeRelay.setBackground(card(isDirect?"#1B293D":"#1E9C86"));
     }
-    /** 重画面板：标出当前生效的唤醒词。 */
+    /** 深色下拉适配器：与设置抽屉深色卡片风格一致，避免系统白色弹窗突兀。 */
+    private ArrayAdapter<String> darkAdapter(final String[] items) {
+        return new ArrayAdapter<String>(this,android.R.layout.simple_spinner_item,items){
+            private TextView styled(TextView v){
+                v.setTextColor(Color.parseColor("#E8F0FA"));
+                v.setTextSize(14);
+                v.setPadding(dp(12),dp(9),dp(12),dp(9));
+                return v;
+            }
+            @Override public View getView(int pos,View convert,ViewGroup parent){
+                TextView v=(TextView)super.getView(pos,convert,parent);
+                styled(v);v.setBackgroundColor(Color.TRANSPARENT);return v;
+            }
+            @Override public View getDropDownView(int pos,View convert,ViewGroup parent){
+                TextView v=(TextView)super.getDropDownView(pos,convert,parent);
+                styled(v);v.setBackground(card("#1B293D"));return v;
+            }
+        };
+    }
+    /** 音色下拉与能力开关：与 Web 配置页共用同一套偏好文件。 */
+    private String voiceLabel(String id) {
+        if(id==null)return "默认";
+        for(int i=0;i<VOICE_IDS.length;i++)if(VOICE_IDS[i].equals(id))return VOICE_LABELS[i];
+        return id.length()>24?id.substring(0,24)+"…":id;
+    }
+    private void refreshVoicePanel() {
+        if(voiceStatus==null||musicToggle==null||webToggle==null||voiceSpinner==null)return;
+        String voice=(String)callDefault("ApiKeyStore","voiceType",new Class<?>[0]);
+        boolean music=Boolean.TRUE.equals(callDefault("ApiKeyStore","musicEnabled",new Class<?>[0]));
+        boolean web=Boolean.TRUE.equals(callDefault("ApiKeyStore","websearchEnabled",new Class<?>[0]));
+        voiceStatus.setText("当前音色："+voiceLabel(voice));
+        musicToggle.setText(music?"唱歌能力：已开启":"唱歌能力：已关闭");
+        musicToggle.setTextColor(Color.parseColor(music?"#0C1421":"#C3D0E2"));
+        musicToggle.setBackground(card(music?"#1E9C86":"#1B293D"));
+        webToggle.setText(web?"联网能力：已开启":"联网能力：已关闭");
+        webToggle.setTextColor(Color.parseColor(web?"#0C1421":"#C3D0E2"));
+        webToggle.setBackground(card(web?"#1E9C86":"#1B293D"));
+        int idx=-1;
+        for(int i=0;i<VOICE_IDS.length;i++)if(VOICE_IDS[i].equals(voice)){idx=i;break;}
+        // 同步选中项时先摘掉监听，避免 setSelection 的异步回调误触发「已切换音色」提示。
+        voiceSpinner.setOnItemSelectedListener(null);
+        voiceSpinner.setSelection(idx<0?VOICE_IDS.length:idx,false);
+        voiceSpinner.post(()->voiceSpinner.setOnItemSelectedListener(voiceListener));
+    }
+    /** 重画面板：同步唤醒词下拉选中项与灵敏度。 */
     private void refreshWakePanel() {
-        if(wakePanel==null||wakePanelTitle==null)return;
+        if(wakePanel==null||wakePanelTitle==null||wakeSpinner==null)return;
         String current=WakeWords.currentId(getFilesDir());
         int level=WakeWords.currentSensitivity(getFilesDir());
-        wakePanelTitle.setText("选择唤醒词 · 当前："+WakeWords.byId(current).label
+        wakePanelTitle.setText("唤醒词 · 当前："+WakeWords.byId(current).label
             +" · 灵敏度"+WakeWords.SENSITIVITY_LABELS[level]);
         buildSensitivityRow();
-        // 选项在面板的子容器里（标题占了第 0 个），逐层找带 tag 的 TextView。
-        for(int i=0;i<wakePanel.getChildCount();i++) {
-            View child=wakePanel.getChildAt(i);
-            if(!(child instanceof LinearLayout))continue;
-            LinearLayout group=(LinearLayout)child;
-            for(int j=0;j<group.getChildCount();j++) {
-                View option=group.getChildAt(j);
-                if(!(option instanceof TextView))continue;
-                Object tag=option.getTag();
-                if(!(tag instanceof WakeWords.Choice))continue;
-                WakeWords.Choice choice=(WakeWords.Choice)tag;
-                boolean selected=choice.id.equals(current);
-                TextView view=(TextView)option;
-                view.setTextColor(Color.parseColor(selected?"#83DDC7":"#C3D0E2"));
-                view.setBackground(card(selected?"#1B3A34":"#1B293D"));
+        for(int i=0;i<WakeWords.CHOICES.length;i++){
+            if(WakeWords.CHOICES[i].id.equals(current)){
+                wakeSpinner.setOnItemSelectedListener(null);
+                wakeSpinner.setSelection(i,false);
+                wakeSpinner.post(()->wakeSpinner.setOnItemSelectedListener(wakeListener));
+                break;
             }
         }
     }
@@ -352,6 +423,9 @@ public final class ConversationActivity extends Activity {
         back.setOnClickListener(v->closeSettings());
         top.addView(back);
         TextView title=text("设置",18,"#F2F5FB");title.setTypeface(null,Typeface.BOLD);
+        appVersion=text("",11,"#7F91AA");
+        LinearLayout.LayoutParams avp=new LinearLayout.LayoutParams(-2,-2);avp.leftMargin=dp(8);
+        top.addView(appVersion,avp);
         LinearLayout.LayoutParams tp=new LinearLayout.LayoutParams(0,-2,1);tp.leftMargin=dp(12);
         top.addView(title,tp);
         page.addView(top,new LinearLayout.LayoutParams(-1,dp(36)));
@@ -385,7 +459,7 @@ public final class ConversationActivity extends Activity {
             new Thread(()->{
                 final String result=(String)callDefault("ConfigServer","verify",
                     new Class<?>[]{String.class},"");
-                runOnUiThread(()->{selfTestResult.setText(result==null?"检测失败":result);refreshSettings();});
+                runOnUiThread(()->{selfTestResult.setText(result==null?"检测失败":"ok".equals(result)?"密钥可用，已连通豆包":result);refreshSettings();});
             }).start();
         });
         LinearLayout.LayoutParams tkParams=new LinearLayout.LayoutParams(-1,-2);tkParams.topMargin=dp(6);
@@ -407,6 +481,57 @@ public final class ConversationActivity extends Activity {
         LinearLayout.LayoutParams mrowParams=new LinearLayout.LayoutParams(-1,-2);mrowParams.topMargin=dp(6);
         ai.addView(modeRow,mrowParams);
         body.addView(ai);
+
+        LinearLayout voiceCard=new LinearLayout(this);voiceCard.setOrientation(LinearLayout.VERTICAL);
+        voiceCard.setPadding(dp(12),dp(10),dp(12),dp(10));voiceCard.setBackground(card("#162131"));
+        TextView voiceTitle=text("音色选择",13,"#83DDC7");voiceTitle.setTypeface(null,Typeface.BOLD);
+        voiceCard.addView(voiceTitle);
+        voiceStatus=text("",12,"#C3D0E2");line(voiceCard,voiceStatus,6);
+        String[] voiceOptions=new String[VOICE_IDS.length+1];
+        System.arraycopy(VOICE_LABELS,0,voiceOptions,0,VOICE_LABELS.length);
+        voiceOptions[VOICE_IDS.length]="自定义音色（在网页配置）";
+        voiceSpinner=new Spinner(this);
+        voiceSpinner.setAdapter(darkAdapter(voiceOptions));
+        voiceSpinner.setPopupBackgroundDrawable(card("#1B293D"));
+        voiceListener=new AdapterView.OnItemSelectedListener(){
+            public void onItemSelected(AdapterView<?> parent,View view,int pos,long id){
+                if(pos<0||pos>=VOICE_IDS.length)return;
+                String vid=VOICE_IDS[pos];
+                callDefault("ApiKeyStore","setVoiceType",new Class<?>[]{String.class},vid);
+                command("end");
+                showHint("已切换音色："+VOICE_LABELS[pos]+"，下次对话生效");
+                refreshVoicePanel();
+            }
+            public void onNothingSelected(AdapterView<?> parent){}
+        };
+        voiceSpinner.setOnItemSelectedListener(voiceListener);
+        LinearLayout.LayoutParams vsParams=new LinearLayout.LayoutParams(-1,-2);vsParams.topMargin=dp(7);
+        voiceCard.addView(voiceSpinner,vsParams);
+        body.addView(voiceCard);
+
+        LinearLayout abilityCard=new LinearLayout(this);abilityCard.setOrientation(LinearLayout.VERTICAL);
+        abilityCard.setPadding(dp(12),dp(10),dp(12),dp(10));abilityCard.setBackground(card("#162131"));
+        TextView abilityTitle=text("能力开关",13,"#83DDC7");abilityTitle.setTypeface(null,Typeface.BOLD);
+        abilityCard.addView(abilityTitle);
+        musicToggle=button("唱歌能力：已关闭","");
+        musicToggle.setOnClickListener(v->{
+            boolean now=Boolean.TRUE.equals(callDefault("ApiKeyStore","musicEnabled",new Class<?>[0]));
+            callDefault("ApiKeyStore","setMusic",new Class<?>[]{boolean.class},!now);
+            command("end");
+            showHint(!now?"已开启唱歌能力，下次对话生效":"已关闭唱歌能力，下次对话生效");
+            refreshVoicePanel();
+        });
+        line(abilityCard,musicToggle,8);
+        webToggle=button("联网能力：已关闭","");
+        webToggle.setOnClickListener(v->{
+            boolean now=Boolean.TRUE.equals(callDefault("ApiKeyStore","websearchEnabled",new Class<?>[0]));
+            callDefault("ApiKeyStore","setWebsearch",new Class<?>[]{boolean.class},!now);
+            command("end");
+            showHint(!now?"已开启联网能力，下次对话生效":"已关闭联网能力，下次对话生效");
+            refreshVoicePanel();
+        });
+        line(abilityCard,webToggle,7);
+        body.addView(abilityCard);
 
         TextView wakeTitle=text("唤醒设置",13,"#83DDC7");wakeTitle.setTypeface(null,Typeface.BOLD);
         LinearLayout.LayoutParams wtParams=new LinearLayout.LayoutParams(-1,-2);wtParams.topMargin=dp(10);
@@ -449,17 +574,20 @@ public final class ConversationActivity extends Activity {
         wakePanel=new LinearLayout(this);wakePanel.setOrientation(LinearLayout.VERTICAL);
         wakePanel.setPadding(dp(10),dp(7),dp(10),dp(7));wakePanel.setBackground(card("#162131"));
         wakePanelTitle=text("",12,"#8797AC");wakePanel.addView(wakePanelTitle);
-        LinearLayout wakeOptions=new LinearLayout(this);wakeOptions.setOrientation(LinearLayout.VERTICAL);
-        for(WakeWords.Choice choice:WakeWords.CHOICES) {
-            TextView option=text("  "+choice.label,14,"#C3D0E2");
-            option.setGravity(Gravity.CENTER_VERTICAL);
-            option.setPadding(dp(10),dp(7),dp(10),dp(7));
-            option.setTag(choice);
-            option.setOnClickListener(v->applyWakeWord(((WakeWords.Choice)((TextView)v).getTag()).id));
-            LinearLayout.LayoutParams op=new LinearLayout.LayoutParams(-1,-2);op.topMargin=dp(4);
-            wakeOptions.addView(option,op);
-        }
-        wakePanel.addView(wakeOptions,new LinearLayout.LayoutParams(-1,-2));
+        String[] wakeLabels=new String[WakeWords.CHOICES.length];
+        for(int i=0;i<WakeWords.CHOICES.length;i++)wakeLabels[i]=WakeWords.CHOICES[i].label;
+        wakeSpinner=new Spinner(this);
+        wakeSpinner.setAdapter(darkAdapter(wakeLabels));
+        wakeSpinner.setPopupBackgroundDrawable(card("#1B293D"));
+        wakeListener=new AdapterView.OnItemSelectedListener(){
+            public void onItemSelected(AdapterView<?> parent,View view,int pos,long id){
+                if(pos<0||pos>=WakeWords.CHOICES.length)return;
+                applyWakeWord(WakeWords.CHOICES[pos].id);
+            }
+            public void onNothingSelected(AdapterView<?> parent){}
+        };
+        wakeSpinner.setOnItemSelectedListener(wakeListener);
+        wakePanel.addView(wakeSpinner,new LinearLayout.LayoutParams(-1,-2));
 
         // 【2026-12-12 灵敏度】五档门槛，点一下即改词表并重建引擎（~2.5 秒）。
         // 越灵敏越容易唤醒、也越容易误唤醒；感冒/鼻音/离得远时往左调一档通常就够。
@@ -489,11 +617,10 @@ public final class ConversationActivity extends Activity {
         scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(true);
         currentBox=new LinearLayout(this);currentBox.setOrientation(LinearLayout.VERTICAL);
         currentBox.setPadding(dp(12),dp(10),dp(12),dp(12));currentBox.setBackground(card("#142C31"));
-        TextView heading=text("当前对话",12,"#83DDC7");heading.setTypeface(null,Typeface.BOLD);currentBox.addView(heading);
-        TextView userLabel=text("你说",10,"#96ADB8");line(currentBox,userLabel,9);
-        user=text("",16,"#D5E1F3");user.setTextIsSelectable(true);user.setLineSpacing(dp(3),1);line(currentBox,user,4);
-        TextView answerLabel=text("豆包",10,"#96ADB8");line(currentBox,answerLabel,11);
-        assistant=text("",18,"#F2F5FB");assistant.setTextIsSelectable(true);assistant.setLineSpacing(dp(4),1);line(currentBox,assistant,4);
+        TextView heading=text("对话记录",12,"#83DDC7");heading.setTypeface(null,Typeface.BOLD);currentBox.addView(heading);
+        TextView userLabel=text("同一会话连续对话",10,"#96ADB8");line(currentBox,userLabel,9);
+        user=text("",16,"#D5E1F3");user.setTextIsSelectable(true);user.setLineSpacing(dp(5),1);line(currentBox,user,4);
+        assistant=text("",18,"#F2F5FB");assistant.setVisibility(View.GONE);
         scroll.addView(currentBox);LinearLayout.LayoutParams scrollParams=new LinearLayout.LayoutParams(-1,0,1);scrollParams.topMargin=dp(8);scrollParams.bottomMargin=dp(7);root.addView(scroll,scrollParams);
 
         LinearLayout controls=new LinearLayout(this);controls.setGravity(Gravity.CENTER_VERTICAL);
@@ -553,29 +680,27 @@ public final class ConversationActivity extends Activity {
         setText(status,"●  "+label);
         status.setTextColor(Color.parseColor(needKey?"#D7B47B":"#83DDC7"));
         setText(primary,state.equals("standby")||state.equals("error")||state.equals("need_key")?"开始对话":"打断");
-        previousBox.setVisibility(StateReceiver.previousUser.isEmpty()?View.GONE:View.VISIBLE);
-        boolean interrupted=StateReceiver.previousStatus.equals("interrupted");
-        setText(previousLabel,interrupted?"上一轮 · 已打断 · 已收到的回复片段":"上一轮 · 简要记录");
-        previousLabel.setTextColor(Color.parseColor(interrupted?"#D7B47B":"#8797AC"));
-        setText(previousUser,"问："+StateReceiver.previousUser);
-        setText(previousAssistant,StateReceiver.previousAssistant.isEmpty()?"答：尚未收到回复":"答："+StateReceiver.previousAssistant);
+        // 同一会话内连续展示问答，不再拆成「上一轮 / 当前」，也不再出现「尚未收到回复」占位。
+        previousBox.setVisibility(View.GONE);
         boolean changed=!renderedTurn.equals(StateReceiver.currentId);
-        boolean atBottom=currentBox.getHeight()-scroll.getHeight()-scroll.getScrollY()<dp(25);
-        // 【2026-12-12】提示里的唤醒词必须跟着当前选择走，否则换了词界面还写着「豆包」。
+        boolean atBottom=currentBox.getHeight()-scroll.getHeight()-scroll.getScrollY()<dp(60);
         String wakeLabel=WakeWords.byId(WakeWords.currentId(getFilesDir())).label;
-        String emptyUser=(state.equals("standby")||state.equals("connecting"))?"说声「"+wakeLabel+"」，开始聊天":"请说新的问题";
         if(state.equals("need_key")) {
-            setText(user,"请先配置 API Key");
-            setText(assistant,"已打开设置页：手机扫码或电脑打开下方地址，填写你自己的火山引擎 API Key，保存后喊「"
+            setText(user,"请先配置 API Key\n已打开设置页：手机扫码或电脑打开下方地址，填写你自己的火山引擎 API Key，保存后喊「"
                 +wakeLabel+"」即可对话。");
         } else {
-            setText(user,StateReceiver.user.isEmpty()?emptyUser:StateReceiver.user);
-            setText(assistant,StateReceiver.assistant.isEmpty()?(state.equals("thinking")?"正在组织回答…":"等待这一轮的回复"):StateReceiver.assistant);
+            StringBuilder sb=new StringBuilder(StateReceiver.transcript);
+            if(!StateReceiver.user.isEmpty())sb.append("你：").append(StateReceiver.user).append("\n");
+            if(!StateReceiver.assistant.isEmpty())sb.append("豆包：").append(StateReceiver.assistant);
+            else if(state.equals("thinking"))sb.append("豆包：正在组织回答…");
+            String content=sb.toString().trim();
+            setText(user,content.isEmpty()
+                ?((state.equals("standby")||state.equals("connecting"))?"说声「"+wakeLabel+"」，开始聊天":"正在听你说…")
+                :content);
         }
-        setText(footer,state.equals("stopped")?"服务已停止":"只保留上一轮与当前 · 长回答可滑动");
+        setText(footer,state.equals("stopped")?"服务已停止":"同一会话连续对话 · 点「结束对话」退出");
         renderedTurn=StateReceiver.currentId;
-        if(changed)scroll.post(()->scroll.scrollTo(0,0));
-        else if(atBottom)scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));
+        if(changed||atBottom)scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));
     }
     @Override protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);

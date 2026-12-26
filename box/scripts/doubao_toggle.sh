@@ -1,11 +1,13 @@
 #!/system/bin/sh
 # 音量+ 与 音量- 同时按 -> 在「豆包模式」和「小爱模式」间切换（跑在 shell 域，开机由 init 拉起）
 #
-# 豆包模式：mivpm（小爱固件唤醒）保持运行给 DSP 供电 -> 豆包持有麦克风，喊「豆包豆豆」唤醒
-# 小爱模式：豆包「暂停」让出麦克风（进程与唤醒模型保留）-> mivpm 重启一次抢回麦克风 -> 喊「小爱同学」
+# 豆包模式：mivpm 保持运行给 DSP 供电且 DIS_VOICE_WAKEUP 关闭小爱唤醒 -> 豆包持有麦克风，
+#   本地 KWS 听「你好豆包 / 小爱同学 / 回到小爱」；喊「小爱同学」即让麦切到小爱模式。
+# 小爱模式：mivpm 重启恢复 EN_VOICE_WAKEUP，豆包进程转为 PASSIVE 被动常驻监听（只听「你好豆包」）
+#   -> 喊「小爱同学」由小爱 DSP 响应；喊「你好豆包」即切回豆包模式并进入对话。
 #
-# 麦克风是硬件级独占（2026-12-08 实测）：谁持有录音会话谁才听得见，另一边必然聋。
-# 所以两个模式必须互斥，不能双活。
+# 小爱唤醒走 SoundTrigger 低功耗通道，不经过 Android AudioRecord 独占，
+# 因此小爱模式可与豆包 PASSIVE 采集并行；但豆包模式必须 DIS_VOICE_WAKEUP，否则双活抢答。
 #
 # 【为什么 mivpm 必须一直跑】它是音频 DSP 采集通道的"供电开关"。
 #   stop 掉之后通道下电，无论谁再开麦克风都要重新上电：实测 hw_ptr 前 5 秒完全不动，
@@ -55,6 +57,7 @@ OTA_REQ=$D/Android/data/$PKG/files/doubao_ota.req
 OTA_LOG=$D/doubao_ota.log
 OTA_PREFIX=$D/Android/data/$PKG/files/
 ACTION_PAUSE=local.lx04.doubao.screen.action.PAUSE
+ACTION_PASSIVE=local.lx04.doubao.screen.action.PASSIVE
 ACTION_RESUME=local.lx04.doubao.screen.action.RESUME
 DEBOUNCE=3
 BATCH=4
@@ -153,17 +156,25 @@ set_mode() {
 # 【2026-12-16】播放音量基准。豆包改走 STREAM_VOICE_CALL 播放（本机该流系统衰减 0 dB，
 # 而 STREAM_MUSIC 在 16/20 档仍被扣 −6 dB、10/20 档扣 −18 dB，这就是之前「豆包比小爱小」的根因）。
 # 实测小爱会自己把档位改回 9~10，所以每次切入豆包都补一次。
-# 目标档位可由 /sdcard/doubao_vol 覆盖（默认 16/20 ≈ 80%，用户认可的音量）。
+# 目标档位可由 /sdcard/doubao_vol 覆盖（1.4.7 起默认 13/20 ≈ 65%：播报不刺耳，
+# 且残余回声同比下降，正常音量喊「你好豆包」即可插话打断）。
 raise_volume() {
-    want=16
+    want=13
     if [ -f "$D/doubao_vol" ]; then
         v=$(cat "$D/doubao_vol" 2>/dev/null)
         case "$v" in ''|*[!0-9]*) ;; *) [ "$v" -ge 1 ] && [ "$v" -le 20 ] && want=$v ;; esac
     fi
-    # stream 0 = VOICE_CALL（实际播放流），stream 3 = MUSIC（use_music_stream 回退时用）
+    # stream 0 = VOICE_CALL，stream 3 = MUSIC。
+    # 250 启用 use_music_stream 后 AEC 才拿得到播放参考，MUSIC 满档固定 −12 dB，
+    # 由 APK 侧默认 4× 数字补偿；这里把 stream 3 拉满，避免切模式时被压回 13 档。
     media volume --stream 0 --set "$want" >/dev/null 2>&1
-    media volume --stream 3 --set "$want" >/dev/null 2>&1
-    log "volume: -> $want/20 (stream 0/3)"
+    if [ -f "/data/data/$PKG/files/use_music_stream" ]; then
+        media volume --stream 3 --set 20 >/dev/null 2>&1
+        log "volume: -> $want/20 (stream 0), 20/20 (stream 3, MUSIC AEC)"
+    else
+        media volume --stream 3 --set "$want" >/dev/null 2>&1
+        log "volume: -> $want/20 (stream 0/3)"
+    fi
 }
 
 # 确保 mivpm 在跑（它就是给音频 DSP 供电的「稳压器」）。
@@ -262,20 +273,12 @@ to_doubao() {
 to_xiaoai() {
     log "switch -> XIAOAI"
     echo xiaoai > "$MODE"   # 同 to_doubao：目标模式先落盘，避免 watchdog 按旧值误动作
-    # 让 APK 释放 AudioRecord（进程与唤醒模型都保留），麦克风交给小爱。
-    am start-foreground-service -a "$ACTION_PAUSE" -n "$SVC" >/dev/null 2>&1
-    t=0
-    while [ $t -lt 2000 ]; do rec_up || break; sleep 0.1; t=$((t + 100)); done
-    wf=$t
-    if rec_up; then
-        # 老包不支持 pause（或没生效），退回销毁服务
-        am stop-service -n "$SVC" >/dev/null 2>&1
-        wf=$((wf + $(wait_until svc_down 3000)))
-        if svc_up; then
-            am force-stop "$PKG" >/dev/null 2>&1
-            wf=$((wf + $(wait_until svc_down 2000)))
-        fi
-    fi
+    # 【双唤醒】小爱模式下 APK 不再 PAUSE 放麦，而是 PASSIVE 被动常驻监听：
+    # 与小爱 DSP 的 EN_VOICE_WAKEUP 并行，只听「你好豆包」补「小爱→豆包」语音入口，
+    # 忽略「小爱同学 / 回到小爱」。小爱唤醒走 SoundTrigger 低功耗通道，不依赖
+    # Android AudioRecord，实测两者可共存不互相顶聋。
+    am start-foreground-service -a "$ACTION_PASSIVE" -n "$SVC" >/dev/null 2>&1
+    ws=$(wait_until svc_up 4000)
     # mivpm 一直在跑但被豆包抢占过，必须重启一次它才能重新听见人说话。
     # 重启后上层 MICO.speech 会自动发 EN_VOICE_WAKEUP 重新打开唤醒（实测 13:43:08），
     # 上次 DIS_VOICE_WAKEUP 的关闭状态随之清空，所以这里不需要显式发 enwakeup。
@@ -285,9 +288,9 @@ to_xiaoai() {
     # 【绝对不要 am start 小爱桌面】com.xiaomi.micolauncher 一回到前台就会 force-stop 豆包
     # （logcat: "Force stopping local.lx04.doubao.screen appid=10047 ... from pid 1021"，
     #  1021 就是 mico launcher）。进程被杀 → 切回豆包又变冷启动。已实测：只起 mivpm、
-    #  不碰 launcher，豆包可长期存活且麦克风保持让出。喊「小爱同学」时小爱会自己拉起界面。
+    #  不碰 launcher，豆包可长期存活并保持被动监听。喊「小爱同学」时小爱会自己拉起界面。
     echo xiaoai > "$MODE"
-    log "result: mode=xiaoai pid=$(pkgpid) mivpm=$(mivpm) wuw=on wait_release=${wf}ms wait_mivpm=${wm}ms"
+    log "result: mode=xiaoai pid=$(pkgpid) mivpm=$(mivpm) wuw=on wait_svc=${ws}ms wait_mivpm=${wm}ms"
 }
 
 toggle() {
@@ -545,9 +548,9 @@ case "$1" in
     fi
     # 看门狗：小爱模式下豆包被 com.xiaomi.micolauncher force-stop 后会变冷启动，
     # 用户再按键切回豆包就要等 10 秒（进程 + 唤醒模型 + DSP 全都要重来）。
-    # 对策：发现进程没了就立刻用 ACTION_PAUSE 把它「预热」起来 ——
-    #   进程活着、模型加载完、但不占麦不弹窗（PAUSE 落盘，重建也不会抢麦）。
-    #   这样等用户切回豆包，RESUME 只需重建 AudioRecord，实测 0.5 秒内出声。
+    # 对策：发现进程没了就立刻用 ACTION_PASSIVE 把它「预热」起来 ——
+    #   进程活着、模型加载完、被动常驻只听主词（不弹窗），小爱模式语音入口不断档。
+    #   这样喊「你好豆包」时 RESUME 只需切模式，实测 0.5 秒内出声。
     WPID=$D/doubao_watchdog.pid
     oldw=$(cat "$WPID" 2>/dev/null)
     if [ -z "$oldw" ] || ! kill -0 "$oldw" 2>/dev/null; then
@@ -563,15 +566,13 @@ case "$1" in
                 # 用模式文件判断（属性现在只表示"mivpm 该在跑"，两种模式都是 xiaoai 值）。
                 m=$(curmode)
                 if [ "$m" = "xiaoai" ]; then
-                    # 进程没了：立刻 PAUSE 预热（pidof 很轻，可以每 3 秒查）
+                    # 进程没了：立刻 PASSIVE 预热（进程与模型在内存，但只听主词，
+                    # 与小爱 DSP 并行；「你好豆包」一喊即切回豆包模式）。
                     if [ -z "$(pkgpid)" ]; then
-                        am start-foreground-service -a "$ACTION_PAUSE" -n "$SVC" >/dev/null 2>&1
-                        log "watchdog: 豆包被回收，已 PAUSE 预热拉起（切回时秒醒）"
-                    # 进程在但抢了麦：dumpsys 较重，每 3 轮（9 秒）查一次
-                    elif [ $((n % 3)) -eq 0 ] && rec_up; then
-                        am start-foreground-service -a "$ACTION_PAUSE" -n "$SVC" >/dev/null 2>&1
-                        log "watchdog: 小爱模式下豆包又占麦，已补发 PAUSE"
+                        am start-foreground-service -a "$ACTION_PASSIVE" -n "$SVC" >/dev/null 2>&1
+                        log "watchdog: 豆包被回收，已 PASSIVE 预热拉起（保活小爱→豆包语音入口）"
                     fi
+                    # 小爱模式允许 APK 被动占麦（SoundTrigger 与小爱并行），不再补发 PAUSE。
                 else
                     # 豆包模式：mivpm 是 DSP 的"供电开关"，被系统回收就必须拉起来，
                     # 否则下次重开麦克风又要爬坡 10-15 秒。

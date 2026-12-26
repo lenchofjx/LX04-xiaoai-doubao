@@ -27,10 +27,10 @@ done
 
 echo doubao > /sdcard/doubao_mode
 
-# 【2026-12-16】开机把播放音量抬到基准档位（默认 16/20 ≈ 80%）。
+# 【2026-12-16】开机把播放音量抬到基准档位（1.4.7 起默认 13/20 ≈ 65%）。
 # 豆包走 STREAM_VOICE_CALL 播放，该流系统衰减 0 dB；小爱会自己改档位，所以开机要补一次。
 # 目标档位可由 /sdcard/doubao_vol 覆盖。
-WANT_VOL=16
+WANT_VOL=13
 if [ -f /sdcard/doubao_vol ]; then
     V=$(cat /sdcard/doubao_vol 2>/dev/null)
     case "$V" in ''|*[!0-9]*) ;; *) [ "$V" -ge 1 ] && [ "$V" -le 20 ] && WANT_VOL=$V ;; esac

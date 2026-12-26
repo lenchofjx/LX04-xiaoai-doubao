@@ -22,13 +22,27 @@ def read_key():
     return value
 
 
-def session_create():
-    return {'type': 'session.create', 'session': {
+DEFAULT_VOICE = 'zh_female_vv_jupiter_bigtts'
+
+
+def session_create(voice=DEFAULT_VOICE, enable_music=False, enable_websearch=False):
+    session = {
         'model': '1.2.6.1',
         'instructions': '你是豆包，请用中文自然、简短地回答，每次一到三句话。',
         'audio': {'input': {'format': {'type': 'pcm', 'rate': 16000}},
                   'output': {'format': {'type': 'pcm', 'rate': 24000},
-                             'voice': 'zh_female_vv_jupiter_bigtts'}}}}
+                             'voice': voice or DEFAULT_VOICE}}}
+    msg = {'type': 'session.create', 'session': session}
+    # extension 必须与 session 平级（顶层），与官方 Python/Web demo 一致
+    extra = {}
+    if enable_music:
+        extra['enable_music'] = True
+    if enable_websearch:
+        extra['enable_volc_websearch'] = True
+        extra['volc_websearch_type'] = 'web_2.0'
+    if extra:
+        msg['extension'] = {'dialog': {'extra': extra}}
+    return msg
 
 
 def connection():

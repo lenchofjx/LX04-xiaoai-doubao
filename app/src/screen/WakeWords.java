@@ -111,10 +111,14 @@ public final class WakeWords {
     }
 
     /**
-     * The switch word. It must stay in the main keyword file: the runtime
-     * spotter has to hear it before the discriminator can replay the audio.
+     * 切回小爱的语音词。两条都在主词表里，命中后由 WakeEndpoint.isSwitchWord()
+     * 统一识别（标签含「小爱」），复用同一条「让出麦克风 + 重启 mivpm」链路：
+     *   回到小爱  —— 豆包会话/待机时的显式切换词
+     *   小爱同学  —— 开机豆包模式下直接喊小爱，豆包让麦给原生小爱
+     * 两条共享 x iǎo ài 但不互为前缀，命中任一条都能达到切小爱的目的。
      */
-    public static final String SWITCH_LINE="h uí d ào x iǎo ài :3.0 #0.10 @回到小爱\n";
+    public static final String SWITCH_LINE="h uí d ào x iǎo ài :3.0 #0.10 @回到小爱\n"
+            +"x iǎo ài t óng x ué :3.0 #0.10 @小爱同学\n";
 
     public static final Choice[] CHOICES={
         // 【2026-12-12】用户定稿：第一位由两字「豆包」改为「你好豆包」，并去掉

@@ -125,7 +125,7 @@ public final class ApiKeyStore {
         }
     }
 
-    /** 唱歌能力开关：仅对 S2S 全双工音色列表内的音色开放。 */
+    /** 唱歌能力开关：顶层 extension.dialog.extra.enable_music 透传给 Seeduplex 全双工会话。 */
     public static boolean musicEnabled() { return musicFile().isFile(); }
     public static void setMusic(boolean enabled) throws Exception {
         File flag = musicFile();

@@ -4,8 +4,10 @@ import base64
 import contextlib
 import hmac
 import json
+import math
 import os
 import re
+import struct
 import time
 
 from cloud import connection, session_create
@@ -17,7 +19,6 @@ from transport import HELLO, INPUT_PCM, OUTPUT_PCM, STATUS, ERROR, AUDIO_END, PL
 
 PORT = 18878
 DEVICE_IP = os.environ.get('DEVICE_IP', '192.0.2.41')
-
 
 
 async def conversation(reader, writer, token, seconds, report, *, stop_on_goodbye=False, idle_seconds=None, greeting='你好，我是豆包。请说吧。'):
@@ -33,10 +34,18 @@ async def conversation(reader, writer, token, seconds, report, *, stop_on_goodby
     if not isinstance(voice, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{3,128}', voice):
         voice = 'zh_female_vv_jupiter_bigtts'
     enable_music = bool(hello.get('music', False))
+    enable_websearch = bool(hello.get('websearch', False))
+    # 端侧切到 VOICE_COMMUNICATION+MONO 后电平与直连一致（HAL 已内置 AEC/AGC），
+    # 沿用老 MIC 通路的 ×12 会削波并放大残余回声；旧包不上报 capture 时保持 12 向后兼容。
+    capture = str(hello.get('capture', 'mic'))
+    gain = 1.0 if capture == 'vc' else 12.0
+    report['capture'] = capture
+    report['adapter_gain'] = gain
     report['device_connected'] = True
-    adapter = PcmAdapter(gain=12)
+    adapter = PcmAdapter(gain=gain)
     speaking = False; sequence = 0; waiting_ack = None; response_has_audio = False; resume_at = 0.0
     cancel_pending=False; suppress_output=False; cancel_started=0.0
+    last_barge=0.0; loud_blocks=0; speaking_since=0.0
     decoder = OutputDecoder()
     last_activity = time.monotonic()
     screen = ScreenText(greeting); screen_state='listening'; last_screen_sent=0.0
@@ -55,7 +64,7 @@ async def conversation(reader, writer, token, seconds, report, *, stop_on_goodby
             async with send_lock:
                 await ws.send(json.dumps(message, ensure_ascii=False))
 
-        await send(session_create(voice, enable_music))
+        await send(session_create(voice, enable_music, enable_websearch))
         while True:
             event = json.loads(await asyncio.wait_for(ws.recv(), 10))
             if event.get('type') == 'error':
@@ -68,7 +77,7 @@ async def conversation(reader, writer, token, seconds, report, *, stop_on_goodby
         await send({'type': 'speech_text_buffer.commit', 'text': greeting})
 
         async def microphone():
-            nonlocal speaking, waiting_ack, resume_at, last_activity, cancel_pending, suppress_output, cancel_started
+            nonlocal speaking, waiting_ack, resume_at, last_activity, cancel_pending, suppress_output, cancel_started, last_barge, loud_blocks, speaking_since
             while True:
                 kind, body = await read_frame(reader)
                 if kind == END:
@@ -91,8 +100,7 @@ async def conversation(reader, writer, token, seconds, report, *, stop_on_goodby
                 if kind == PLAYED:
                     ack = json.loads(body)
                     if waiting_ack is not None and ack.get('sequence') == waiting_ack:
-                        waiting_ack = None; speaking = False; resume_at = time.monotonic() + .25
-                        await send({'type': 'input_audio_unmute.commit'})
+                        waiting_ack = None; speaking = False
                         report['playback_turns_completed'] += 1
                         screen.complete()
                         last_activity = time.monotonic()
@@ -102,9 +110,27 @@ async def conversation(reader, writer, token, seconds, report, *, stop_on_goodby
                     raise ValueError('Invalid stereo capture frame')
                 report['captured_stereo_bytes'] += len(body)
                 for packet in adapter.feed(body):
-                    if not speaking and time.monotonic() >= resume_at:
-                        await send({'type': 'input_audio_buffer.append', 'audio': base64.b64encode(packet).decode()})
-                        report['uploaded_mono_packets'] += 1
+                    # 官方全双工流程：全程持续发送，不 mute/unmute，云端自行判停与插话。
+                    await send({'type': 'input_audio_buffer.append', 'audio': base64.b64encode(packet).decode()})
+                    report['uploaded_mono_packets'] += 1
+                    # 本地人声插话兜底（不依赖固定唤醒词）：播报期连续 3 包超过门限即打断
+                    if speaking and not cancel_pending and time.monotonic() - speaking_since > 2.0 \
+                            and time.monotonic() - last_barge > 6.0:
+                        samples = struct.unpack('<%dh' % (len(packet) // 2), packet)
+                        rms = math.sqrt(sum(v * v for v in samples) / max(1, len(samples)))
+                        # 与端侧门控判据统一：2600 门限/120ms/2s 宽限/6s 冷却，
+                        # 挡住残余回声自打断，正常音量说话仍能打断。
+                        loud_blocks = loud_blocks + 1 if rms > 2600 else 0
+                        if loud_blocks >= 6:
+                            cancel_pending = True; suppress_output = True
+                            cancel_started = time.monotonic(); last_barge = cancel_started
+                            loud_blocks = 0
+                            await write_frame(writer, RESET, b'')
+                            await send({'type': 'response.cancel'})
+                            await show('interrupting')
+                            print('RELAY_LOCAL_BARGE_TRIGGER rms=%d' % rms, flush=True)
+                    else:
+                        loud_blocks = 0
 
         async def responses():
             nonlocal speaking, sequence, waiting_ack, response_has_audio, last_activity, cancel_pending, suppress_output, decoder, resume_at
@@ -115,10 +141,8 @@ async def conversation(reader, writer, token, seconds, report, *, stop_on_goodby
                 if kind=='response.canceled':
                     if not cancel_pending and not screen.response_allowed(event):continue
                     screen.interrupt()
-                    cancel_pending=False;speaking=False;waiting_ack=None;response_has_audio=False
+                    cancel_pending=False;suppress_output=False;speaking=False;waiting_ack=None;response_has_audio=False
                     decoder=OutputDecoder();last_activity=time.monotonic()
-                    resume_at=time.monotonic()+.35
-                    await send({'type':'input_audio_unmute.commit'})
                     await write_frame(writer,RESET,b'');await show('listening')
                     report['interrupts_confirmed']=report.get('interrupts_confirmed',0)+1
                     continue
@@ -126,7 +150,12 @@ async def conversation(reader, writer, token, seconds, report, *, stop_on_goodby
                 # reopens output after the cancellation acknowledgement as well.
                 new_user = kind.endswith(('input_audio_transcription.started','input_audio_transcription.delta','input_audio_transcription.completed'))
                 if new_user and not cancel_pending:suppress_output=False
-                if kind=='response.created' and not cancel_pending and screen.response_allowed(event):suppress_output=False
+                if kind.endswith('input_audio_transcription.started'):
+                    # 播报期打断统一由端侧本地 VAD 负责（CONTROL interrupt），
+                    # 云端 transcription.started 易被残余回声误触发，不再清播放或发 response.cancel。
+                    if not speaking:
+                        await show('listening')
+                    print('RELAY_USER_SPEECH cloud_started', flush=True)
                 if suppress_output and kind.startswith('response.'):
                     continue
                 if kind.startswith('response.') and not screen.response_allowed(event):
@@ -145,13 +174,11 @@ async def conversation(reader, writer, token, seconds, report, *, stop_on_goodby
                     raise RuntimeError('Cloud error code: ' + str((event.get('error') or {}).get('code', 'unknown')))
                 if kind == 'response.created':
                     response_has_audio = False
-                    if not speaking:
-                        speaking = True
-                        await send({'type': 'input_audio_mute.commit'})
+                    speaking_since = time.monotonic()
+                    speaking = True
                 if kind == 'response.output_audio.delta':
-                    if not speaking:
-                        speaking = True
-                        await send({'type': 'input_audio_mute.commit'})
+                    if not speaking: speaking_since = time.monotonic()
+                    speaking = True
                     response_has_audio = True
                     audio = decoder.feed(base64.b64decode(event['delta'], validate=True))
                     if audio:
@@ -160,15 +187,20 @@ async def conversation(reader, writer, token, seconds, report, *, stop_on_goodby
                 if kind == 'response.output_audio.done':
                     decoder.finish(); sequence += 1; waiting_ack = sequence
                     await write_frame(writer, AUDIO_END, json.dumps({'sequence': sequence}).encode())
-                if kind == 'response.done' and speaking and not response_has_audio and waiting_ack is None:
+                if kind == 'response.done':
                     speaking = False
-                    await send({'type': 'input_audio_unmute.commit'})
                     await show('listening')
                 if kind in ('conversation.item.input_audio_transcription.completed', 'input_audio_transcription.completed'):
                     text = event.get('transcript', event.get('text', ''))
                     if text: last_activity = time.monotonic()
                     if text:
                         report['recognized_utterance_count']=report.get('recognized_utterance_count',0)+1
+                        print('RELAY_ASR ' + text, flush=True)
+                    if '小爱同学' in text:
+                        report['end_reason'] = 'user_xiaoai'
+                        await write_frame(writer, STATUS, json.dumps({'type': 'switch', 'target': 'xiaoai'}, ensure_ascii=False).encode())
+                        print('RELAY_SWITCH_XIAOAI', flush=True)
+                        return
                     if stop_on_goodbye and is_goodbye(text):
                         report['end_reason'] = 'user_goodbye'
                         return

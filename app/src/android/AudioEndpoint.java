@@ -84,6 +84,10 @@ public final class AudioEndpoint {
         // 音箱设置页的偏好随握手上报；旧版中转服务忽略未知字段，保持兼容。
         hello.put("voice", ApiKeyStore.voiceType());
         hello.put("music", ApiKeyStore.musicEnabled());
+        hello.put("websearch", ApiKeyStore.websearchEnabled());
+        // 采集通路标识：VC = VOICE_COMMUNICATION + MONO（HAL 内置 AEC，电平与直连一致），
+        // 中转据此把 PcmAdapter 增益从老 MIC 通路的 12 降到 1，避免削波与回声。
+        hello.put("capture", "vc");
         send(out, 0, hello.toString().getBytes(StandardCharsets.UTF_8));
         if (in.readUnsignedByte() != 3 || !"ready".equals(new JSONObject(new String(body(in), StandardCharsets.UTF_8)).getString("type")))
             throw new IllegalStateException("Relay did not become ready");
@@ -92,11 +96,16 @@ public final class AudioEndpoint {
             +" total_ms="+(android.os.SystemClock.elapsedRealtime()-tConn));
         } catch(Exception e) {socket.close();throw e;}
         socket.setSoTimeout(seconds==0?45000:(seconds + 20) * 1000);
-        int captureMin = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT);
+        int captureMin = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
         int playMin = AudioTrack.getMinBufferSize(24000, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
         if (captureMin <= 0 || playMin <= 0) throw new IllegalStateException("Audio format unavailable");
-        final AudioRecord capture = new AudioRecord(MediaRecorder.AudioSource.MIC,16000,
-                AudioFormat.CHANNEL_IN_STEREO,AudioFormat.ENCODING_PCM_16BIT,Math.max(captureMin,32000));
+        // 【2026-12-26 回声修复】与直连版 DoubaoDirectSession 对齐：
+        // VOICE_COMMUNICATION + MONO，HAL 内置 AEC/NS/AGC；再让 AudioTrack 共用
+        // capture.getAudioSessionId()，AEC 才能拿到播放参考并消掉豆包自己的声音。
+        // 不再额外叠加 AcousticEchoCanceler.create()（1.4.11 实测双重 AEC 会压制近端人声）。
+        final AudioRecord capture = new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION,16000,
+                AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,Math.max(captureMin,32000));
+        System.out.println("IN_CFG src=VOICE_COMMUNICATION ch=MONO session="+capture.getAudioSessionId());
         // 【2026-12-16 音量重塑】用户反馈「豆包比小爱和其他音频都小，印象上要调到 80 左右才合适」。
         // 实测根因（dumpsys media.audio_flinger 的 "Stream volumes in dB"）：
         //   stream 3 = STREAM_MUSIC，被 ROM 施加固定衰减 —— 209 在 16/20 档是 −6 dB，
@@ -113,7 +122,10 @@ public final class AudioEndpoint {
         File filesDir=new File("/data/data/local.lx04.doubao.screen/files");
         boolean useMusicStream=new File(filesDir,"use_music_stream").isFile();
         int streamType=useMusicStream?AudioManager.STREAM_MUSIC:AudioManager.STREAM_VOICE_CALL;
-        double outGain=1.0;
+        // 250 的 HAL AEC 只参考 STREAM_MUSIC（实测切 VOICE_CALL 时播报回声 RMS 7000~17000，
+        // 切 MUSIC 后 0 次自我打断）；本机 MUSIC 满档仍被 ROM 固定扣 −12 dB，
+        // 故默认 4× 数字补偿抵消衰减、保持与 VOICE_CALL 13/20 相当的响度，可被 out_gain 覆盖。
+        double outGain=useMusicStream?4.0:1.0;
         try{
             File gf=new File(filesDir,"out_gain");
             if(gf.isFile()){
@@ -134,7 +146,8 @@ public final class AudioEndpoint {
         // 改由守护脚本 doubao_toggle.sh 在「切入豆包模式」时用 shell 域的 media volume 抬到 16/20
         // （实测小爱会自己把档位改回 9~10，所以每次切入都补一次）。
         final AudioTrack playback = new AudioTrack(streamType,24000,
-                AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT,Math.max(playMin,9600),AudioTrack.MODE_STREAM);
+                AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT,Math.max(playMin,9600),
+                AudioTrack.MODE_STREAM,capture.getAudioSessionId());
         try {playback.setVolume(1.0f);} catch(Throwable ignored) {}
         // VOICE_CALL 流如果被系统按通话路由处理，理论上可能走听筒。但 LX04 是纯扬声器设备
         // （无听筒硬件），而且强行 setSpeakerphoneOn(true) 会改动全局通话路由、可能反向干扰
@@ -143,6 +156,13 @@ public final class AudioEndpoint {
         final AtomicBoolean discard = new AtomicBoolean(false);
         final AtomicLong framesWritten = new AtomicLong();
         final Object outputLock=new Object();
+        // 播报期上行回声门控：250 的 HAL AEC 残余仍会被云端 ASR 识别成用户输入
+        // （静默时欢迎语被识别成「结束对话」），播报期间把上行压到 GATE_GAIN，
+        // 仅由本地高置信度 VAD 开闸并触发打断。209 直连不走这里。
+        final boolean echoGate=useMusicStream;
+        final AtomicLong speakingSince=new AtomicLong(0);
+        final AtomicBoolean gateOpen=new AtomicBoolean(false);
+        System.out.println("GATE_CFG enabled="+echoGate+" gain=0.0 barge_rms=2800 grace=2000 cooldown=6000");
         SessionControl.clear();SessionControl.active=true;
         Thread receiver = new Thread(new Runnable() {
             public void run() {
@@ -151,6 +171,7 @@ public final class AudioEndpoint {
                         int kind = in.readUnsignedByte(); byte[] bytes = body(in);
                         if (kind == 2) {
                             if(discard.get())continue;
+                            if(!SessionControl.speaking)speakingSince.set(SystemClock.elapsedRealtime());
                             SessionControl.speaking=true;
                             if (bytes.length % 2 != 0) throw new IllegalStateException("Misaligned output");
                             short[] pcm = new short[bytes.length / 2];
@@ -182,9 +203,9 @@ public final class AudioEndpoint {
                             if ((playback.getPlaybackHeadPosition() & 0xffffffffL) < framesWritten.get())
                                 throw new IllegalStateException("Playback did not drain");
                             send(out,6,("{\"sequence\":"+seq+"}").getBytes(StandardCharsets.UTF_8));
-                            SessionControl.speaking=false;
+                            SessionControl.speaking=false;gateOpen.set(false);
                         } else if(kind==8) {
-                            discard.set(false);SessionControl.speaking=false;
+                            discard.set(false);SessionControl.speaking=false;gateOpen.set(false);
                         } else if (kind == 9) {
                             running.set(false);
                         } else if (kind == 4) {
@@ -193,8 +214,22 @@ public final class AudioEndpoint {
                         } else if (kind == 3) {
                             JSONObject update=new JSONObject(new String(bytes,StandardCharsets.UTF_8));
                             if("ui".equals(update.optString("type"))) {
-                                if("speaking".equals(update.optString("state")))SessionControl.speaking=true;
+                                if("speaking".equals(update.optString("state"))) {
+                                    if(!SessionControl.speaking)speakingSince.set(SystemClock.elapsedRealtime());
+                                    SessionControl.speaking=true;
+                                }
                                 UiBridge.update(update);
+                            } else if("switch".equals(update.optString("type"))
+                                    && "xiaoai".equals(update.optString("target"))) {
+                                // 中转侧云端 ASR 识别到「小爱同学」：退出豆包，让麦给小爱。
+                                System.out.println("RELAY_SWITCH_XIAOAI");
+                                SessionControl.paused=true;
+                                UiBridge.state("switching",false,false);
+                                new Thread(new Runnable(){public void run(){
+                                    SystemClock.sleep(600);
+                                    SessionControl.writeSwitchRequest("xiaoai");
+                                }}).start();
+                                running.set(false);
                             }
                         } else if (kind != 3) {
                             throw new IllegalStateException("Unknown relay frame");
@@ -219,17 +254,17 @@ public final class AudioEndpoint {
                 throw new IllegalStateException("Audio initialization failed");
             playback.play(); capture.startRecording(); receiver.start();
             long deadline = seconds==0?Long.MAX_VALUE:SystemClock.elapsedRealtime() + seconds * 1000L;
-            short[] pcm = new short[640];
+            short[] pcm = new short[320];   // MONO 320 帧 = 20ms，发送时复制成双声道保持中转协议不变
         double previousInput=0,previousOutput=0,alpha=Math.exp(-2*Math.PI*60/16000);
-        long lastInterrupt=0;
-        double bargeGain=1.0;int loudBlocks=0;
+        long lastInterrupt=0, lastGateBarge=0;
+        double bargeGain=1.0;int loudBlocks=0, gateLoudBlocks=0;
             while (running.get() && SessionControl.enabled && SystemClock.elapsedRealtime() < deadline) {
                 String command=SessionControl.poll();
                 if(command!=null) {
                     synchronized(outputLock) {
                         discard.set(true);playback.pause();playback.flush();framesWritten.set(0);playback.play();
                     }
-                    SessionControl.speaking=false;
+                    SessionControl.speaking=false;gateOpen.set(false);
                     send(out,7,("{\"command\":\""+command+"\"}").getBytes(StandardCharsets.UTF_8));
                     if("end".equals(command)){running.set(false);break;}
                     lastInterrupt=SystemClock.elapsedRealtime();
@@ -237,18 +272,20 @@ public final class AudioEndpoint {
                 int count = capture.read(pcm,0,pcm.length,AudioRecord.READ_NON_BLOCKING);
                 if (count < 0) throw new IllegalStateException("Capture read failed: " + count);
                 if (count == 0) { SystemClock.sleep(5); continue; }
-                if (count % 2 != 0) throw new IllegalStateException("Incomplete stereo frame");
+                long now = SystemClock.elapsedRealtime();
+                // 60Hz 高通后 RMS：供旧 KWS 与新上行门控 VAD 共用，避免重复计算。
+                double[] hp=new double[count];
+                double hpSumSq=0;
+                for(int i=0;i<count;i++) {
+                    double sample=pcm[i],filtered=alpha*(previousOutput+sample-previousInput);
+                    previousInput=sample;previousOutput=filtered;
+                    hp[i]=filtered;hpSumSq+=filtered*filtered;
+                }
+                double rms=Math.sqrt(hpSumSq/Math.max(1,count));
                 if(SessionControl.engine!=null && cfg.optBoolean("voice_interrupt",false) && SessionControl.speaking
-                    && SystemClock.elapsedRealtime()-lastInterrupt>BARGE_COOLDOWN_MS) {
-                    float[] mono=new float[count/2];
-                    double hpSumSq=0;
-                    for(int i=0;i<mono.length;i++) {
-                        double sample=pcm[2*i],filtered=alpha*(previousOutput+sample-previousInput);
-                        previousInput=sample;previousOutput=filtered;
-                        hpSumSq+=filtered*filtered;
-                        mono[i]=(float)filtered;   // 先留原始高通值，整块统一定增益
-                    }
-                    double rms=Math.sqrt(hpSumSq/Math.max(1,mono.length));
+                    && now-lastInterrupt>BARGE_COOLDOWN_MS) {
+                    float[] mono=new float[count];
+                    for(int i=0;i<count;i++)mono[i]=(float)hp[i];
                     if(rms>BARGE_MIN_RMS) {
                         double desired=BARGE_TARGET_RMS/rms;
                         if(desired<1)desired=1;
@@ -259,8 +296,6 @@ public final class AudioEndpoint {
                             mono[i]=(float)Math.max(-0.98,Math.min(0.98,v));
                         }
                         loudBlocks++;
-                        // 只有「连续几块明显有人在说话」才把音频交给 KWS；
-                        // TTS 回声能量平稳，达不到连续高能量，根本不会被喂进引擎。
                         if(loudBlocks>=BARGE_LOUD_BLOCKS && SessionControl.engine.feed(mono)) {
                             SessionControl.engine.reset();SessionControl.request("interrupt");
                             loudBlocks=0;
@@ -271,8 +306,36 @@ public final class AudioEndpoint {
                 } else {
                     loudBlocks=0;bargeGain+=0.5*(1.0-bargeGain);
                 }
-                byte[] bytes = new byte[count*2];
-                for (int i=0;i<count;i++) { bytes[2*i]=(byte)pcm[i]; bytes[2*i+1]=(byte)(pcm[i]>>>8); }
+                double sendGain=1.0;
+                if(echoGate) {
+                    boolean speakingNow=SessionControl.speaking;
+                    if(speakingNow && !gateOpen.get()) {
+                        // 播报起始 2s 宽限 + 6s 冷却 + 2800 门限/120ms，避免残余回声自打断；
+                        // 正常音量说话（3000~8000）仍能可靠开闸插话。
+                        if(now-speakingSince.get()>2000 && now-lastGateBarge>6000) {
+                            gateLoudBlocks = rms>2800 ? gateLoudBlocks+1 : 0;
+                            if(gateLoudBlocks>=6) {
+                                gateOpen.set(true);
+                                lastGateBarge=now;gateLoudBlocks=0;
+                                SessionControl.request("interrupt");
+                                System.out.println("GATE_OPEN_BARGE rms="+(int)rms);
+                            }
+                        } else gateLoudBlocks=0;
+                    } else gateLoudBlocks=0;
+                    // 实测 0.04(−28dB) 仍会被云端 ASR 拼出播报内容，播报期必须纯静音；
+                // 插话由本地 VAD 独立判定，命中后开闸放行真人语音。
+                if(speakingNow && !gateOpen.get()) sendGain=0.0;
+                }
+                // 单声道 AEC 后上行复制成 L=R 双声道，保持中转 HELLO(channels=2) 与
+                // PcmAdapter(stereo->mono) 协议完全不变，只需在中转侧把增益降到 1.0。
+                byte[] bytes = new byte[count*4];
+                for (int i=0;i<count;i++) {
+                    int v=(int)Math.round(pcm[i]*sendGain);
+                    if(v<-32768)v=-32768; else if(v>32767)v=32767;
+                    byte lo=(byte)v, hi=(byte)(v>>>8);
+                    bytes[4*i]=lo; bytes[4*i+1]=hi;
+                    bytes[4*i+2]=lo; bytes[4*i+3]=hi;
+                }
                 send(out,1,bytes);
             }
             if(running.get()) send(out,9,new byte[0]);

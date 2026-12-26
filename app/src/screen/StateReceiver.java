@@ -9,6 +9,8 @@ import org.json.JSONObject;
 public final class StateReceiver extends BroadcastReceiver {
     static String state="standby",user="",assistant="";
     static String previousUser="",previousAssistant="",previousStatus="",session="",currentId="";
+    /** 同一会话内累积的完整对话记录；新会话（session 变化）时清空。 */
+    static String transcript="", archivedKey="";
     static ConversationActivity visible;
     /** 冷启动场景下界面还没创建，先记下「需要直接展开设置抽屉」，onCreate 时消费。 */
     static boolean pendingOpenSettings;
@@ -19,6 +21,7 @@ public final class StateReceiver extends BroadcastReceiver {
             JSONObject data=new JSONObject(raw);
             if(data.optBoolean("reset_history",false)) {
                 previousUser="";previousAssistant="";previousStatus="";user="";assistant="";session="";currentId="";
+                transcript="";archivedKey="";
             }
             if(data.optBoolean("reset_current",false)) {
                 if(!user.isEmpty()) {
@@ -26,7 +29,15 @@ public final class StateReceiver extends BroadcastReceiver {
                 }
                 user="";assistant="";currentId="";
             }
-            if(data.has("state"))state=data.getString("state");
+            if(data.has("state")) {
+                String incoming=data.getString("state");
+                // 回到待机（结束对话 / 切回小爱）时清空记录，下一轮从空白开始。
+                if("standby".equals(incoming)&&!incoming.equals(state)) {
+                    transcript="";archivedKey="";
+                    previousUser="";previousAssistant="";previousStatus="";
+                }
+                state=incoming;
+            }
             // 【切换收尾统一走这里】语音词 / APP 按钮 / 音量双键（物理键）最终都由守护进程
             // 对 APK 发 PAUSE，VoiceService 再广播 mode=xiaoai。三个入口因此共用同一段收尾：
             // 浮一条提示 → 把「系统主界面」拉到前台 → 关掉本页。
@@ -52,7 +63,13 @@ public final class StateReceiver extends BroadcastReceiver {
             }
             if(data.has("user"))user=data.getString("user").substring(0,Math.min(1200,data.getString("user").length()));
             if(data.has("assistant"))assistant=data.getString("assistant").substring(0,Math.min(4000,data.getString("assistant").length()));
-            if(data.has("session"))session=data.getString("session");
+            if(data.has("session")) {
+                String incoming=data.getString("session");
+                if(!incoming.isEmpty() && !incoming.equals(session)) {
+                    transcript="";archivedKey="";
+                }
+                session=incoming;
+            }
             JSONObject current=data.optJSONObject("current");
             if(current!=null) {
                 currentId=session+":"+current.optString("id");
@@ -64,6 +81,16 @@ public final class StateReceiver extends BroadcastReceiver {
                 previousUser=limit(previous.optString("user"),100,false);
                 previousAssistant=limit(previous.optString("assistant"),180,true);
                 previousStatus=previous.optString("status");
+            }
+            // 把已归档的上一轮追加进会话累积记录，按 key 去重，避免流式更新重复追加。
+            if(!previousUser.isEmpty()) {
+                String key=previousUser+"|"+previousAssistant;
+                if(!key.equals(archivedKey)) {
+                    transcript+="你："+previousUser+"\n";
+                    if(!previousAssistant.isEmpty())transcript+="豆包："+previousAssistant+"\n";
+                    archivedKey=key;
+                    if(transcript.length()>6000)transcript=transcript.substring(transcript.length()-6000);
+                }
             }
             if(visible!=null)visible.render();
             if(data.optBoolean("show",false))context.startActivity(new Intent(context,ConversationActivity.class)
