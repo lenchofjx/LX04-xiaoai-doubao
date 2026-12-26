@@ -182,7 +182,8 @@ def install_system_app(adb, serial, apk):
     # running copy, /data/data credentials and runtime permissions stay consistent.
     pm_path = sh(adb, serial, f"pm path {PKG} | head -1", check=False)
     if not pm_path:
-        sys.exit("package not found before system-app install")
+        # 刚刷完原厂包首次安装系统应用时包本来就不存在，直接继续安装即可。
+        print("  package not installed yet -> first-time system-app install")
     tmp = f"{TMP}/doubao_sys.apk"
     dst = "/vendor/app/Doubao/Doubao.apk"
     run(adb, serial, "push", str(apk), tmp)
