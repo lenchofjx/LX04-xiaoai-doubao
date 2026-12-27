@@ -21,8 +21,10 @@ public final class ApiKeyStore {
     public static File websearchFile() { return new File(dir(), "api_websearch"); }
     public static File voiceFile() { return new File(dir(), "voice_type"); }
     public static File musicFile() { return new File(dir(), "enable_music"); }
-    /** 应用内对话音量百分比（0~100，默认 100），与系统音量无关。 */
+    /** 应用内对话音量百分比（0~100，默认 80），与系统音量无关。 */
     public static File dialogVolumeFile() { return new File(dir(), "api_dialog_volume"); }
+    /** 播报增益相对基准百分比（−20~+60，步进 10，默认 0）：只调豆包回答，不改系统音量与提示音。 */
+    public static File gainPercentFile() { return new File(dir(), "api_gain_percent"); }
 
     /** S2S 全双工主推音色（Vivi 2.0），也是出厂默认。 */
     public static final String DEFAULT_VOICE = "zh_female_vv_jupiter_bigtts";
@@ -163,6 +165,32 @@ public final class ApiKeyStore {
     public static int dialogLoudness() {
         return (int) Math.round(-50.0 * (100 - dialogVolume()) / 100.0);
     }
+
+    /** 播报增益档位：−20~+60，10% 一档，默认 0（基准）。 */
+    public static int gainPercent() {
+        try {
+            File file = gainPercentFile();
+            if (!file.isFile()) return 0;
+            byte[] bytes = new byte[16];
+            FileInputStream in = new FileInputStream(file);
+            int n = in.read(bytes);
+            in.close();
+            int value = Integer.parseInt(new String(bytes, 0, Math.max(0, n), StandardCharsets.US_ASCII).trim());
+            value = Math.max(-20, Math.min(60, value));
+            return (int) Math.round(value / 10.0) * 10;
+        } catch (Exception e) { return 0; }
+    }
+
+    public static void setGainPercent(int value) throws Exception {
+        if (value < -20 || value > 60 || value % 10 != 0)
+            throw new IllegalArgumentException("播报增益需为 −20~+60 且 10 的倍数");
+        try (FileOutputStream out = new FileOutputStream(gainPercentFile())) {
+            out.write(Integer.toString(value).getBytes(StandardCharsets.US_ASCII));
+        }
+    }
+
+    /** 播报增益系数：0% → 1.0，+20% → 1.2，−20% → 0.8。 */
+    public static double gainFactor() { return 1.0 + gainPercent() / 100.0; }
 
     public static String mask(String key) {
         if (key == null || key.isEmpty()) return "未配置";

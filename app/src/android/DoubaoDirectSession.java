@@ -232,6 +232,8 @@ public final class DoubaoDirectSession {
                 if (textFinal) return false;
                 String piece = e.optString("delta", "");
                 if (piece.isEmpty()) return false;
+                String inferred=EmotionEngine.feedText(piece);
+                if(!"neutral".equals(inferred))UiBridge.avatarEmotion(inferred);
                 String prev = current.optString("assistant", "");
                 if (!textOpen) {
                     current.put("assistant", shortText(piece, 4000, false));
@@ -313,8 +315,9 @@ public final class DoubaoDirectSession {
             }
         } catch (Exception ignored) {}
         // 应用内对话音量（0~100%，默认 100%）与系统音量无关，叠加在既有机型增益之上。
-        outGain = outGain * (ApiKeyStore.dialogVolume() / 100.0);
+        outGain = outGain * ApiKeyStore.gainFactor() * (ApiKeyStore.dialogVolume() / 100.0);
         System.out.println("VOLUME_CFG percent=" + ApiKeyStore.dialogVolume()
+                + " gain_percent=" + ApiKeyStore.gainPercent()
                 + " loudness=" + ApiKeyStore.dialogLoudness() + " play_gain=" + String.format("%.2f", outGain));
 
         // 采集通路对齐（1.4.7 起为默认）：与待机 WakeEndpoint 统一为
@@ -390,6 +393,8 @@ public final class DoubaoDirectSession {
         Thread receiver = new Thread(new Runnable() {
             public void run() {
                 try {
+                    double prosodySum = 0d, prosodySq = 0d, prosodyZcr = 0d;
+                    int prosodyBlocks = 0, prosodySilent = 0;
                     while (running.get()) {
                         String message;
                         try {
@@ -444,6 +449,10 @@ public final class DoubaoDirectSession {
                             asrActive.set(false);
                             asrCommitSent.set(false);
                         }
+                        if ("response.created".equals(kind)) {
+                            EmotionEngine.reset();
+                            UiBridge.avatarEmotion("neutral");
+                        }
                         boolean changed = screen.event(event);
                         if (changed) {
                             String state = "listening";
@@ -497,10 +506,32 @@ public final class DoubaoDirectSession {
                                     len = len / 2 * 2;
                                     if (len <= 0) break;
                                     short[] samples = new short[len / 2];
+                                    double avatarSumSq = 0d;
                                     for (int i = 0; i < samples.length; i++) {
                                         int v = (pcm[offset + 2 * i] & 0xff) | ((pcm[offset + 2 * i + 1] & 0xff) << 8);
                                         samples[i] = softClip((short) v, playGain);
+                                        avatarSumSq += (double) samples[i] * samples[i];
                                     }
+                                    double meanRms = Math.sqrt(avatarSumSq / samples.length);
+                                    int zc = 0;
+                                    for (int i = 1; i < samples.length; i++)
+                                        if ((samples[i] >= 0) != (samples[i - 1] >= 0)) zc++;
+                                    prosodySum += meanRms;
+                                    prosodySq += meanRms * meanRms;
+                                    prosodyZcr += (double) zc / Math.max(1, samples.length - 1);
+                                    prosodyBlocks++;
+                                    if (meanRms < 220d) prosodySilent++;
+                                    if (prosodyBlocks >= 5) {
+                                        double avg = prosodySum / prosodyBlocks;
+                                        double var = prosodySq / prosodyBlocks - avg * avg;
+                                        EmotionEngine.feedProsody(avg, var,
+                                                prosodyZcr / prosodyBlocks,
+                                                (double) prosodySilent / prosodyBlocks);
+                                        prosodySum = prosodySq = prosodyZcr = 0d;
+                                        prosodyBlocks = 0;
+                                        prosodySilent = 0;
+                                    }
+                                    UiBridge.avatarLevel(meanRms);
                                     int n = playback.write(samples, 0, samples.length);
                                     if (n <= 0) throw new IllegalStateException("Playback write failed");
                                     offset += len;
@@ -554,8 +585,8 @@ public final class DoubaoDirectSession {
             ByteArrayOutputStream partial = new ByteArrayOutputStream();
             final int step = legacyMic ? 2 : 1;
             final double inputGain = legacyMic ? 12.0 : 1.0;
-            double bargeSumSq = 0, endSumSq = 0;
-            int bargeFilled = 0, loudBlocks = 0, endFilled = 0, silentBlocks = 0;
+            double bargeSumSq = 0, endSumSq = 0, avatarSumSq = 0;
+            int bargeFilled = 0, loudBlocks = 0, endFilled = 0, silentBlocks = 0, avatarFilled = 0;
             while (running.get() && SessionControl.enabled && SystemClock.elapsedRealtime() < deadline) {
                 long now = SystemClock.elapsedRealtime();
                 if (cancelPending.get() && now - cancelStarted.get() > CANCEL_ACK_TIMEOUT_MS) {
@@ -601,6 +632,12 @@ public final class DoubaoDirectSession {
                     partial.write(sendSample & 0xff);
                     partial.write((sendSample >>> 8) & 0xff);
                     endSumSq += (double) sendSample * sendSample;
+                    avatarSumSq += (double) amplified * amplified;
+                    if (++avatarFilled >= 480) {
+                        UiBridge.avatarLevel(Math.sqrt(avatarSumSq / avatarFilled));
+                        avatarSumSq = 0;
+                        avatarFilled = 0;
+                    }
                     // 本地人声插话兜底：播报期仅靠 RMS 判定，不依赖固定唤醒词。
                     boolean bargeActive = gateSilence
                             && now - speakingSince.get() > LOCAL_BARGE_GRACE_MS

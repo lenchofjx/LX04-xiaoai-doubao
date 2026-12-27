@@ -1,3 +1,16 @@
+## [1.5.0~1.5.2] — 2026-12-27
+
+### 新增
+- **全屏表情窗口（1.5.0）**：`RobotFaceView` 纯 Canvas 整屏即脸（深黑蓝 `#08131E` + 青色圆环眼 `#5FE0E0` + 白色眼珠 + 微笑弧），无外框、无按钮、无字幕，仅一个悬浮状态胶囊；整屏点击＝开始对话/打断，点胶囊返回聊天窗口，聊天窗口顶栏「表情 ›」进入表情窗口。10 状态映射 + 20ms RMS 联动 + `files/no_avatar` 降级。
+- **端侧情绪融合（1.5.1）**：`EmotionEngine` 文本关键词（最长匹配）+ 播报 PCM 100ms 韵律（平均 RMS/方差/过零率/静音占比）推断 7 种情绪（高兴/难过/兴奋/着急/惊讶/温柔/平静），驱动眼型、眼珠、嘴型、腮红与光晕；悬浮胶囊同步显示情绪标签。
+- **权限基线工具（1.5.2）**：`tools/permission_baseline.py`（save/show/restore）记录 `persist.mi.aivs.ip`、micolauncher 两项 app-op、HOME、doubao_mode 到 `/sdcard/doubao_permission_baseline.txt`，已有基线拒绝覆盖，恢复时原无记录用 `default`、空属性回写空值。
+- **播报增益百分比档位（1.5.2）**：`files/api_gain_percent`（−20%~+60%、10% 一档、默认 0%），设置抽屉、Web 配置页与 `tools/set_volume.py --gain-percent` 同步，只调豆包回答不改系统音量；顺带修复 `set_volume.py` 在无 `su` 设备上的写文件问题。
+
+## [守护脚本 1.4.26] — 2026-12-27
+
+- **小爱模式识别不了说话**：1.4.25 的 `ACTION_PASSIVE` 延迟 3 秒只让过首次唤醒，之后豆包持续占 `VOICE_COMMUNICATION` 1ch（uid 10040），与小爱 ASR 的 `VOICE_RECOGNITION` 3ch（uid 0）抢麦，`MICO.policy` 报 `REQUEST_RET_NOT_ALLOW`。
+- `to_xiaoai()` 与 watchdog 小爱模式分支统一改发 `ACTION_PAUSE` 彻底放麦；放弃「小爱模式喊你好豆包」语音切回入口，改用音量双键或设置页「切到豆包」。209/250 双机回归：切换日志出现 `PAUSE delayed start`，录音会话只剩小爱 3ch，`REQUEST_RET_NOT_ALLOW` 归零。
+
 # 变更日志
 
 ## [守护脚本 1.4.25] — 2026-12-26
@@ -6,23 +19,22 @@
 - **小爱切换首句识别延迟**：`to_xiaoai()` 调整为先 `mivpm_restart`、延时 3 秒且确认 `curmode=xiaoai` 后才发 `ACTION_PASSIVE`，避免豆包 PASSIVE 与小爱 `voice recognition` 抢内置麦克风（实测小爱 `app.record.start` 延迟 1.885s、`MICO.policy` 报 `REQUEST_RET_NOT_ALLOW`）；保留双向语音入口。完整改法与验证命令见去敏文档第十七/二十节。
 
 
-## [1.4.24] — 2026-12-26（交付基线，版本码 131）
+## [1.4.24] — 2026-12-26（版本码 131）
 
 ### 新增
-- **应用内对话音量滑块**：APP 设置抽屉与 Web 配置页同步新增 0~100% 滑块，默认 80%；仅作用于 APK 端侧数字增益与云端 `audio.output.loudness`，不改系统音量。发货重置恢复 80%。
+- **应用内对话音量滑块**：APP 设置抽屉与 Web 配置页同步新增 0~100% 滑块，默认 80%；仅作用于 APK 端侧数字增益与云端 `audio.output.loudness`，不改系统音量。
 - **ASR 判停兜底**：云端开始识别但迟迟不 `completed` 且本地静音 800ms 时，主动发送官方 `input_audio_buffer.commit`，直连与中转均支持。
 
 
-## [1.4.23] — 2026-12-26（交付基线，版本码 130）
+## [1.4.23] — 2026-12-26（版本码 130）
 
 ### 修复
 - **首次系统应用安装**：`VoiceService` 在 `service-config.json` 缺失时自动生成默认直连配置，无需电脑预置；`deploy_lx04.py` 不再因安装前找不到包而退出（兼容刚刷完原厂包的首次安装）。
-- **买家免 Python 交付**：提供 `发货包/一键安装豆包.zip`（自带 adb.exe + 一键 .bat + install.sh），输入音箱 IP 即可完成系统应用安装与重启，避免要求买家安装 Python/ADB 环境。
 
 
 本项目的迭代节奏以「实测结论」驱动。每条记录都对应一次真机验证。
 
-## [1.4.22] — 2026-12-26（交付基线，版本码 129）
+## [1.4.22] — 2026-12-26（版本码 129）
 
 v1.4.9~1.4.22 依据火山官方 Python/Web demo 与两台真机实测重构，取代 v1.4.8 的 O2.0 双引擎方案（已撤销）。
 
@@ -35,7 +47,7 @@ v1.4.9~1.4.22 依据火山官方 Python/Web demo 与两台真机实测重构，�
 
 ### 新增
 - **顶层 extension 唱歌与联网（1.4.9~1.4.10）**：`enable_music`、`enable_volc_websearch` + `volc_websearch_type="web_2.0"`，同一全双工会话内生效；APP 设置抽屉与 Web 页音色下拉、唱歌/联网独立开关、唤醒词下拉与版本号同步。
-- **双向语音唤醒（1.4.15~1.4.16）**：豆包模式 KWS 加「小爱同学」切换词，命中让麦给小爱；小爱模式 `ACTION_PASSIVE` 被动常驻监听只听「你好豆包」，喊即切回并对话；会话中云端 ASR 识别「小爱同学」退出（直连与中转切换帧）。
+- **语音让麦切换（1.4.15~1.4.16，1.4.26 定案）**：豆包模式 KWS 加「小爱同学」切换词，命中让麦给小爱；小爱模式 1.4.16 曾尝试 `ACTION_PASSIVE`，1.4.26 已回退为 `ACTION_PAUSE` 彻底放麦，切回豆包改用音量双键或设置页；会话中云端 ASR 识别「小爱同学」退出（直连与中转切换帧）。
 - **本地 VAD 插话与本地人声门控（1.4.12~1.4.22）**：209 门限 2200 / 250 门限 2800 / 中转 2600，连续 120ms、2s 宽限、6s 冷却，命中瞬时开闸并 `response.cancel`；唱歌期间同样可插话。
 
 ### 验证
@@ -56,30 +68,30 @@ v1.4.9~1.4.22 依据火山官方 Python/Web demo 与两台真机实测重构，�
 
 ### 验证
 
-- 1.4.7（版本码 114）在两台音箱上实测 `BARGE_CAPTURE src=VOICE_COMMUNICATION ch=MONO aec=on barge_min=260.0`，欢迎语播报期 KWS 误命中 0 次，音量 13/20；`/vendor/app/Doubao/Doubao.apk` 与一键刷机包 `vendor.img` 基线同步更新，两份去敏文档升至 v1.4.7。
+- 1.4.7（版本码 114）在两台音箱上实测 `BARGE_CAPTURE src=VOICE_COMMUNICATION ch=MONO aec=on barge_min=260.0`，欢迎语播报期 KWS 误命中 0 次，音量 13/20；`/vendor/app/Doubao/Doubao.apk` 基线同步更新，两份去敏文档升至 v1.4.7。
 
 ## [1.4.6] — 2026-12-25
 
 ### 新增
 
-- **配置页音色切换与唱歌开关**：`POST /api/voice` 接受 `voice` 与 `music`，状态新增 `voice` / `enable_music`；预设 S2S 全双工主推音色与中英 / 美式英语音色，并支持自定义复刻音色 ID。偏好存 `files/voice_type` 与 `files/enable_music`，发货重置恢复默认 Vivi 2.0、唱歌关闭。
+- **配置页音色切换与唱歌开关**：`POST /api/voice` 接受 `voice` 与 `music`，状态新增 `voice` / `enable_music`；预设 S2S 全双工主推音色与中英 / 美式英语音色，并支持自定义复刻音色 ID。偏好存 `files/voice_type` 与 `files/enable_music`。
 - **Seeduplex 全双工唱歌能力**：开启后 `session.create` 携带 `extension.dialog.extra.enable_music=true`；`/api/test` 用当前音色与开关做真实会话往返校验，直连与中转链路均生效（中转随 HELLO 握手帧上报，旧版音箱不带字段时沿用默认音色）。
 
 ### 变更
 
-- 1.4.6（版本码 113）已在两台音箱分别验证直连与中转模式下的音色切换与唱歌开关，非法音色 ID 被拒；`/vendor/app/Doubao/Doubao.apk` 与一键刷机包 `vendor.img` 基线同步更新，两份去敏文档升至 v1.4.6。
+- 1.4.6（版本码 113）已在两台音箱分别验证直连与中转模式下的音色切换与唱歌开关，非法音色 ID 被拒；`/vendor/app/Doubao/Doubao.apk` 基线同步更新，两份去敏文档升至 v1.4.6。
 - 采集通路 P0 对齐代码随版合入但由 `files/p0_aec` 默认关闭，不影响 1.4.5 既有行为。
 
 ## [1.4.5] — 2026-12-25
 
 ### 修复
 
-- **配置地址指向固定机器 / 携带随机串**：`ConfigServer.lanAddress()` 在 `WifiManager` 取到 0 时逐级回退到 `NetworkInterface`（优先 `wlan0`）与 `getprop dhcp.wlan0.ipaddress`，不再硬编码单台设备 IP；二维码与屏幕地址统一为 `http://<音箱IP>:8080/update`，页面免令牌打开并内嵌当前令牌供 `/api/*` 调用（API 无令牌仍 403，发货重置轮换令牌后旧页面失效）。
+- **配置地址指向固定机器 / 携带随机串**：`ConfigServer.lanAddress()` 在 `WifiManager` 取到 0 时逐级回退到 `NetworkInterface`（优先 `wlan0`）与 `getprop dhcp.wlan0.ipaddress`，不再硬编码单台设备 IP；二维码与屏幕地址统一为 `http://<音箱IP>:8080/update`，页面免令牌打开并内嵌当前令牌供 `/api/*` 调用（API 无令牌仍 403，清除 Key 会轮换令牌使旧页面失效）。
 - **纯系统应用本地唤醒失效**：Android 8.1 不会从 `/vendor/app` 预装 APK 自动解压 native libs，导致 `libsherpa-onnx-c-api.so` 加载失败、唤醒循环反复重试。`deploy_lx04.py --system-app` 现从 APK 提取 `lib/armeabi-v7a/*.so` 到 `/vendor/app/Doubao/lib/arm/`（0644、`vendor_app_file:s0`），并将库体积计入 `/vendor` 空间估算。
 
 ### 变更
 
-- 1.4.5（版本码 112）已在两台音箱分别验证直连与中转模式；`/vendor/app/Doubao/Doubao.apk` 与一键刷机包 `vendor.img` 基线同步更新，两份去敏文档升至 v1.4.5。
+- 1.4.5（版本码 112）已在两台音箱分别验证直连与中转模式；`/vendor/app/Doubao/Doubao.apk` 基线同步更新，两份去敏文档升至 v1.4.5。
 
 ## [1.4.4] — 2026-12-25
 
@@ -92,22 +104,20 @@ v1.4.9~1.4.22 依据火山官方 Python/Web demo 与两台真机实测重构，�
 
 ### 变更
 
-- 1.4.4（版本码 111）同签名覆盖安装保留凭证与配置，并同步写入 `/vendor/app/Doubao/Doubao.apk` 与一键刷机包 `vendor.img` 基线；两份去敏文档更新至 v1.4。
+- 1.4.4（版本码 111）同签名覆盖安装保留凭证与配置，并同步写入 `/vendor/app/Doubao/Doubao.apk` 基线；两份去敏文档更新至 v1.4。
 
 ## [1.3.0] — 2026-12-25
 
 ### 新增
 
-- **BYOK 单 APK 双模式**：默认端侧直连火山引擎 Seeduplex（买家自带 Key，不经卖家凭证或云中转），
+- **BYOK 单 APK 双模式**：默认端侧直连火山引擎 Seeduplex（自带 Key，不经云中转），
   可选局域网中转，设置页人工切换；`files/relay_mode` 存在与否决定模式，清 Key 不改模式。
 - **8080 扫码配置页**：ZXing 二维码 + 随机 token 鉴权（无 token 403）；支持 Key 保存与自检、
   清除并轮换 token、运行模式切换、APK 手动上传升级。UI 方案 A 常驻按钮 6→3。
 - **手动 OTA**：配置页人工上传 APK，校验同签名与 `assets/ota_version.txt`（`name|code|min_code`）
   防降级，root 守护 30s watchdog 静默 `pm install -r`；移除后台自动检测。
-- **发货重置与运维工具**：`tools/factory_reset_speaker.py`（支持 IP / USB 串口）、
-  `tools/deploy_lx04.py`（`--system-app` / `--apk-only` / `--check`）、`tools/set_volume.py`。
-- **系统应用化与一键刷机包**：`/vendor/app/Doubao/Doubao.apk` + 4 个守护文件；
-  定制 `vendor.img` 含系统应用与守护脚本、裁剪停用系统应用、不含任何凭证。
+- **运维工具**：`tools/deploy_lx04.py`（`--system-app` / `--apk-only` / `--check`）、`tools/set_volume.py`、`tools/permission_baseline.py`（权限基线备份与回退）。
+- **系统应用化**：`/vendor/app/Doubao/Doubao.apk` + 4 个守护文件；
 
 ### 修复
 

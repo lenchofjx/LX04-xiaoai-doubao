@@ -34,9 +34,15 @@ public final class ConversationActivity extends Activity {
     TextView wakePanelTitle;
     /** 方案 A 设置抽屉：收纳全部次要入口，顶栏只留一个「设置」。 */
     LinearLayout settingsOverlay;
+    /** 全屏表情层：与聊天视图共用本 Activity，切页不改模式、不收麦、不进 Activity 栈。 */
+    FrameLayout avatarOverlay;
+    RobotFaceView face;
+    TextView avatarStatus;
+    boolean avatarMode;
     TextView keyStatus, configUrlView, selfTestResult, modeDirect, modeRelay;
     TextView voiceStatus, musicToggle, webToggle, appVersion, volumeLabel;
-    SeekBar volumeBar;
+    SeekBar volumeBar, gainBar;
+    TextView gainLabel;
     Spinner voiceSpinner, wakeSpinner;
     AdapterView.OnItemSelectedListener voiceListener, wakeListener;
     /** 与 Web 配置页 VOICES 下拉保持一致的预设音色。 */
@@ -241,6 +247,12 @@ public final class ConversationActivity extends Activity {
             int percent=vol==null?100:vol;
             volumeLabel.setText("对话音量："+percent+"%");
             volumeBar.setProgress(percent);
+        }
+        if(gainBar!=null&&gainLabel!=null){
+            Integer gp=(Integer)callDefault("ApiKeyStore","gainPercent",new Class<?>[0]);
+            int percent=gp==null?0:gp;
+            gainLabel.setText("播报增益："+(percent>0?"+":"")+percent+"%（0% 为基准）");
+            gainBar.setProgress((percent+20)/10);
         }
     }
     /** 重画面板：同步唤醒词下拉选中项与灵敏度。 */
@@ -570,6 +582,35 @@ public final class ConversationActivity extends Activity {
         volumeCard.addView(volumeBar,vbParams);
         body.addView(volumeCard);
 
+        LinearLayout gainCard=new LinearLayout(this);gainCard.setOrientation(LinearLayout.VERTICAL);
+        gainCard.setPadding(dp(12),dp(10),dp(12),dp(10));gainCard.setBackground(card("#162131"));
+        TextView gainTitle=text("播报增益（相对基准 −20%~+60%，不改系统音量）",13,"#83DDC7");
+        gainTitle.setTypeface(null,Typeface.BOLD);
+        gainCard.addView(gainTitle);
+        gainLabel=text("",12,"#C3D0E2");line(gainCard,gainLabel,8);
+        gainBar=new SeekBar(this);gainBar.setMax(8);
+        gainBar.setProgressTintList(ColorStateList.valueOf(Color.parseColor("#1E9C86")));
+        gainBar.setThumbTintList(ColorStateList.valueOf(Color.parseColor("#83DDC7")));
+        gainBar.setProgressBackgroundTintList(ColorStateList.valueOf(Color.parseColor("#2B3A50")));
+        gainBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(SeekBar sb,int progress,boolean fromUser){
+                int pct=progress*10-20;
+                if(gainLabel!=null)gainLabel.setText("播报增益："+(pct>0?"+":"")+pct+"%（0% 为基准）");
+            }
+            public void onStartTrackingTouch(SeekBar sb){}
+            public void onStopTrackingTouch(SeekBar sb){
+                int pct=sb.getProgress()*10-20;
+                callDefault("ApiKeyStore","setGainPercent",new Class<?>[]{int.class},pct);
+                command("end");
+                showHint("播报增益已设为 "+(pct>0?"+":"")+pct+"%，下次对话生效");
+                refreshVoicePanel();
+            }
+        });
+        LinearLayout.LayoutParams gbParams=new LinearLayout.LayoutParams(-1,-2);
+        gbParams.topMargin=dp(4);
+        gainCard.addView(gainBar,gbParams);
+        body.addView(gainCard);
+
         TextView wakeTitle=text("唤醒设置",13,"#83DDC7");wakeTitle.setTypeface(null,Typeface.BOLD);
         LinearLayout.LayoutParams wtParams=new LinearLayout.LayoutParams(-1,-2);wtParams.topMargin=dp(10);
         body.addView(wakeTitle,wtParams);
@@ -592,6 +633,74 @@ public final class ConversationActivity extends Activity {
         page.addView(scroller,new LinearLayout.LayoutParams(-1,0,1));
         return page;
     }
+    /** 全屏表情层：整屏即脸，无按钮无字幕，仅一个悬浮状态胶囊（点它回聊天窗口）。 */
+    private FrameLayout buildAvatarOverlay() {
+        FrameLayout overlay=new FrameLayout(this);
+        overlay.setBackgroundColor(Color.parseColor("#08131E"));
+        face=new RobotFaceView(this);
+        face.setLowRam(((android.app.ActivityManager)getSystemService(ACTIVITY_SERVICE)).isLowRamDevice());
+        face.setOnClickListener(v->{
+            String s=StateReceiver.state;
+            command("standby".equals(s)||"error".equals(s)||"need_key".equals(s)?"wake":"interrupt");
+            face.giggle();
+        });
+        overlay.addView(face,new FrameLayout.LayoutParams(-1,-1));
+        avatarStatus=text("",13,"#F2F5FB");
+        avatarStatus.setGravity(Gravity.CENTER);
+        avatarStatus.setPadding(dp(14),dp(6),dp(14),dp(6));
+        GradientDrawable pill=new GradientDrawable();
+        pill.setColor(Color.parseColor("#0C1B2A"));
+        pill.setCornerRadius(dp(16));
+        pill.setStroke(1,Color.parseColor("#2C4A5C"));
+        avatarStatus.setBackground(pill);
+        avatarStatus.setOnClickListener(v->showChatView());
+        FrameLayout.LayoutParams sp=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.CENTER_HORIZONTAL);
+        sp.topMargin=dp(14);
+        overlay.addView(avatarStatus,sp);
+        return overlay;
+    }
+    void showAvatarView() {
+        if(avatarOverlay==null)return;
+        avatarMode=true;
+        avatarOverlay.setVisibility(View.VISIBLE);
+        face.setState(StateReceiver.state);
+        face.setPaused(false);
+        updateAvatarStatus();
+    }
+    void showChatView() {
+        avatarMode=false;
+        if(avatarOverlay!=null)avatarOverlay.setVisibility(View.GONE);
+        if(face!=null)face.setPaused(true);
+    }
+    void setLevel(int value) {if(face!=null)face.setLevel(value);}
+    void setEmotion(String value) {
+        if(face!=null)face.setEmotion(value);
+        updateAvatarStatus();
+    }
+    private void updateAvatarStatus() {
+        if(avatarStatus==null)return;
+        String s=StateReceiver.state,label="待机";
+        if("need_key".equals(s))label="需要配置密钥";
+        else if("connecting".equals(s))label="连接中";
+        else if("listening".equals(s))label="聆听中";
+        else if("thinking".equals(s))label="思考中";
+        else if("speaking".equals(s))label="回答中";
+        else if("interrupting".equals(s))label="打断中";
+        else if("switching".equals(s))label="切换中";
+        else if("stopped".equals(s))label="已停止";
+        else if("error".equals(s))label="连接异常";
+        else if("selftest".equals(s))label="唤醒测试";
+        String emo="",e=StateReceiver.emotion;
+        if("speaking".equals(s)&&e!=null&&!e.isEmpty()&&!"neutral".equals(e)) {
+            if("happy".equals(e))emo=" · 开心";
+            else if("sad".equals(e))emo=" · 难过";
+            else if("excited".equals(e))emo=" · 兴奋";
+            else if("anxious".equals(e))emo=" · 着急";
+            else if("surprised".equals(e))emo=" · 惊讶";
+            else if("gentle".equals(e))emo=" · 温柔";
+        }
+        setText(avatarStatus,label+emo+" · 点此回聊天");
+    }
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,WindowManager.LayoutParams.FLAG_FULLSCREEN);
@@ -601,7 +710,13 @@ public final class ConversationActivity extends Activity {
         LinearLayout header=new LinearLayout(this);header.setGravity(Gravity.CENTER_VERTICAL);
         TextView title=text("豆包",22,"#F2F5FB");title.setTypeface(null,Typeface.BOLD);header.addView(title);
         status=text("",12,"#83DDC7");LinearLayout.LayoutParams label=new LinearLayout.LayoutParams(0,-2,1);label.leftMargin=dp(12);header.addView(status,label);
-        // 方案 A：顶栏只保留一个「设置」入口，其余操作全部收进设置抽屉。
+        // 表情窗口入口：整屏即脸的全屏表情层，与聊天视图互跳；files/no_avatar 可关闭。
+        if(!new java.io.File(getFilesDir(),"no_avatar").isFile()) {
+            TextView avatar=button("表情 ›","");avatar.setTextColor(Color.parseColor("#83DDC7"));
+            avatar.setOnClickListener(v->showAvatarView());
+            header.addView(avatar);
+        }
+        // 方案 A：顶栏保留「设置」入口，其余操作收进设置抽屉。
         TextView settings=button("设置","");settings.setTextColor(Color.parseColor("#B9C8DC"));
         settings.setOnClickListener(v->openSettings());
         header.addView(settings);
@@ -669,6 +784,9 @@ public final class ConversationActivity extends Activity {
 
         // 提示条浮在按钮行上方：切到豆包 / 切回小爱 / 切换超时都用它，位置固定、自动消失。
         FrameLayout frame=new FrameLayout(this);frame.addView(root,new FrameLayout.LayoutParams(-1,-1));
+        avatarOverlay=buildAvatarOverlay();
+        avatarOverlay.setVisibility(View.GONE);
+        frame.addView(avatarOverlay,new FrameLayout.LayoutParams(-1,-1));
         // 方案 A：设置抽屉全屏覆盖，对话页保持不动。
         settingsOverlay=buildSettingsOverlay();
         settingsOverlay.setVisibility(View.GONE);
@@ -696,10 +814,19 @@ public final class ConversationActivity extends Activity {
         boolean returningFromLeave=leaving;
         leaving=false;
         render();
+        if(StateReceiver.autoShowAvatar) {
+            StateReceiver.autoShowAvatar=false;
+            if(!new java.io.File(getFilesDir(),"no_avatar").isFile()
+                    && !StateReceiver.state.equals("need_key"))showAvatarView();
+        }
         // 从小爱模式点「豆包对话」磁贴进来时，服务还停在 PAUSE（麦克风让给小爱）。
         // 这一页就是豆包意图本身，直接要回麦克风，用户不用再去按音量双键。
         System.out.println("RESUME paused="+micPaused()+" fromLeave="+returningFromLeave);
         if(!returningFromLeave&&micPaused()) {requestSwitch("doubao");showHint("正在切换回豆包…");}
+    }
+    @Override protected void onPause() {
+        if(face!=null)face.setPaused(true);
+        super.onPause();
     }
     void render() {
         String state=StateReceiver.state,label="待机 · 本地唤醒";
@@ -738,6 +865,8 @@ public final class ConversationActivity extends Activity {
         setText(footer,state.equals("stopped")?"服务已停止":"同一会话连续对话 · 点「结束对话」退出");
         renderedTurn=StateReceiver.currentId;
         if(changed||atBottom)scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));
+        if(face!=null)face.setState(state);
+        updateAvatarStatus();
     }
     @Override protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);

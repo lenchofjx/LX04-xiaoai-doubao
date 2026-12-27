@@ -154,9 +154,10 @@ public final class AudioEndpoint {
                 if(s!=null)volumePercent=Math.max(0,Math.min(100,Integer.parseInt(s.trim())));
             }
         }catch(Throwable ignored){}
-        outGain=outGain*(volumePercent/100.0);
+        outGain=outGain*ApiKeyStore.gainFactor()*(volumePercent/100.0);
         final double PLAY_GAIN=outGain;
-        System.out.println("OUT_CFG stream="+(useMusicStream?"MUSIC":"VOICE_CALL")+" gain="+PLAY_GAIN);
+        System.out.println("OUT_CFG stream="+(useMusicStream?"MUSIC":"VOICE_CALL")
+                +" gain_percent="+ApiKeyStore.gainPercent()+" gain="+PLAY_GAIN);
         System.out.println("VOLUME_CFG percent="+volumePercent);
         // 音量档位不在这里设：本 APK 没有 MODIFY_AUDIO_SETTINGS 权限，setStreamVolume 会被拒。
         // 改由守护脚本 doubao_toggle.sh 在「切入豆包模式」时用 shell 域的 media volume 抬到 16/20
@@ -183,6 +184,8 @@ public final class AudioEndpoint {
         Thread receiver = new Thread(new Runnable() {
             public void run() {
                 try {
+                    double prosodySum = 0d, prosodySq = 0d, prosodyZcr = 0d;
+                    int prosodyBlocks = 0, prosodySilent = 0;
                     while (running.get()) {
                         int kind = in.readUnsignedByte(); byte[] bytes = body(in);
                         if (kind == 2) {
@@ -191,6 +194,7 @@ public final class AudioEndpoint {
                             SessionControl.speaking=true;
                             if (bytes.length % 2 != 0) throw new IllegalStateException("Misaligned output");
                             short[] pcm = new short[bytes.length / 2];
+                            double avatarSumSq=0;
                             for (int i=0;i<pcm.length;i++) {
                                 short value = (short)((bytes[2*i]&255) | ((bytes[2*i+1]&255)<<8));
                                 // 线性增益 + 软拐点限幅（见 OUT_CFG 注释）。
@@ -199,7 +203,28 @@ public final class AudioEndpoint {
                                 if(v>26214){v=26214+(v-26214)*0.15;if(v>32767)v=32767;}
                                 else if(v<-26214){v=-26214+(v+26214)*0.15;if(v<-32768)v=-32768;}
                                 pcm[i]=(short)v;
+                                avatarSumSq+=(double)pcm[i]*pcm[i];
                             }
+                            double meanRms = Math.sqrt(avatarSumSq / Math.max(1, pcm.length));
+                            int zc = 0;
+                            for (int i = 1; i < pcm.length; i++)
+                                if ((pcm[i] >= 0) != (pcm[i - 1] >= 0)) zc++;
+                            prosodySum += meanRms;
+                            prosodySq += meanRms * meanRms;
+                            prosodyZcr += (double) zc / Math.max(1, pcm.length - 1);
+                            prosodyBlocks++;
+                            if (meanRms < 220d) prosodySilent++;
+                            if (prosodyBlocks >= 5) {
+                                double avg = prosodySum / prosodyBlocks;
+                                double var = prosodySq / prosodyBlocks - avg * avg;
+                                EmotionEngine.feedProsody(avg, var,
+                                        prosodyZcr / prosodyBlocks,
+                                        (double) prosodySilent / prosodyBlocks);
+                                prosodySum = prosodySq = prosodyZcr = 0d;
+                                prosodyBlocks = 0;
+                                prosodySilent = 0;
+                            }
+                            UiBridge.avatarLevel(meanRms);
                             int offset = 0;
                             while (offset < pcm.length && running.get()) {
                                 synchronized(outputLock) {
@@ -298,6 +323,7 @@ public final class AudioEndpoint {
                     hp[i]=filtered;hpSumSq+=filtered*filtered;
                 }
                 double rms=Math.sqrt(hpSumSq/Math.max(1,count));
+                UiBridge.avatarLevel(rms);
                 if(SessionControl.engine!=null && cfg.optBoolean("voice_interrupt",false) && SessionControl.speaking
                     && now-lastInterrupt>BARGE_COOLDOWN_MS) {
                     float[] mono=new float[count];

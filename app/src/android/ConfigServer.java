@@ -237,6 +237,7 @@ public final class ConfigServer {
                 .put("voice", ApiKeyStore.voiceType())
                 .put("enable_music", ApiKeyStore.musicEnabled())
                 .put("dialog_volume", ApiKeyStore.dialogVolume())
+                .put("gain_percent", ApiKeyStore.gainPercent())
                 .put("ota_version", OtaClient.version())
                 .put("ota_code", OtaClient.code())
                 .put("ota_pending", OtaClient.pending())
@@ -295,6 +296,7 @@ public final class ConfigServer {
             String musicRaw = form.containsKey("music") ? form.get("music") : new JSONObject(body).optString("music", "");
             String webRaw = form.containsKey("websearch") ? form.get("websearch") : new JSONObject(body).optString("websearch", "");
             String volumeRaw = form.containsKey("volume") ? form.get("volume") : new JSONObject(body).optString("volume", "");
+            String gainRaw = form.containsKey("gain_percent") ? form.get("gain_percent") : new JSONObject(body).optString("gain_percent", "");
             if (!voice.isEmpty() && !ApiKeyStore.validVoice(voice)) return error("音色 ID 格式不正确");
             boolean music = "1".equals(musicRaw) || "true".equalsIgnoreCase(musicRaw);
             boolean web = "1".equals(webRaw) || "true".equalsIgnoreCase(webRaw);
@@ -303,6 +305,7 @@ public final class ConfigServer {
             if (!musicRaw.isEmpty()) ApiKeyStore.setMusic(music);
             if (!webRaw.isEmpty()) ApiKeyStore.setWebsearch(web);
             if (!volumeRaw.isEmpty()) ApiKeyStore.setDialogVolume(Integer.parseInt(volumeRaw));
+            if (!gainRaw.isEmpty()) ApiKeyStore.setGainPercent(Integer.parseInt(gainRaw));
             return statusJson().put("ok", true).put("message", "已保存音色与能力设置，下次对话生效");
         } catch (Exception e) {
             return error("保存音色失败：" + e.getClass().getSimpleName());
@@ -505,6 +508,10 @@ public final class ConfigServer {
                 + "<p>拉低可降低豆包播报响度，与音箱「设置」页滑块同步，下次对话生效。</p>"
                 + "<input id=\"volume\" type=\"range\" min=\"0\" max=\"100\" step=\"5\" value=\"80\" style=\"width:100%\">"
                 + "<div id=\"volumeVal\" style=\"font-size:12px\">80%</div>"
+                + "<h2>播报增益（相对基准 −20%~+60%，不改系统音量）</h2>"
+                + "<p>只调豆包回答的响度，0% 为当前基准，每档 10%，与音箱「设置」页滑块同步。</p>"
+                + "<input id=\"gain\" type=\"range\" min=\"-20\" max=\"60\" step=\"10\" value=\"0\" style=\"width:100%\">"
+                + "<div id=\"gainVal\" style=\"font-size:12px\">0%（基准）</div>"
                 + "<button onclick=\"saveVoice()\">保存音色与能力设置</button>"
                 + "<div id=\"voiceMsg\"></div>"
                 + "<h2>手动升级固件</h2>"
@@ -551,9 +558,14 @@ public final class ConfigServer {
                 + "var vol=d.dialog_volume==null?80:d.dialog_volume;"
                 + "document.getElementById('volume').value=vol;"
                 + "document.getElementById('volumeVal').textContent=vol+'%';"
+                + "var gp=d.gain_percent==null?0:d.gain_percent;"
+                + "document.getElementById('gain').value=gp;"
+                + "document.getElementById('gainVal').textContent=(gp>0?'+':'')+gp+'%（0% 为基准）';"
                 + "})}"
                 + "document.getElementById('volume').oninput=function(){"
                 + "document.getElementById('volumeVal').textContent=this.value+'%';};"
+                + "document.getElementById('gain').oninput=function(){var g=+this.value;"
+                + "document.getElementById('gainVal').textContent=(g>0?'+':'')+g+'%（0% 为基准）';};"
                 + "function show(d,id){var m=document.getElementById(id||'msg');m.textContent=d.message||'';"
                 + "m.className=d.ok?'ok':'bad';load()}"
                 + "function save(){var k=document.getElementById('key').value.trim();"
@@ -568,7 +580,8 @@ public final class ConfigServer {
                 + "if(!v){show({ok:false,message:'请输入自定义音色 ID'},'voiceMsg');return;}"
                 + "api('/api/voice',{voice:v,music:document.getElementById('music').checked?'1':'0',"
                 + "websearch:document.getElementById('websearch').checked?'1':'0',"
-                + "volume:document.getElementById('volume').value})"
+                + "volume:document.getElementById('volume').value,"
+                + "gain_percent:document.getElementById('gain').value})"
                 + ".then(d=>show(d,'voiceMsg')).catch(e=>show({ok:false,message:'请求失败'},'voiceMsg'))}"
                 + "function clearKey(){if(!confirm('确定清除本机 API Key 并重置配置访问令牌？\\n清除后需重新扫码打开配置页，旧页面将失效。'))return;"
                 + "api('/api/clear',{}).then(function(d){show(d);"

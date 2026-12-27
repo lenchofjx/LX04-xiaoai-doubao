@@ -3,9 +3,9 @@
 把小米小爱触屏音箱（**LX04**）改造成**豆包语音终端**：说「豆包」它就醒，屏幕上同时显示你说的话和豆包的回答；
 还能在**小爱**和**豆包**两种模式之间随时切换（音量双键 / 屏幕按钮 / 语音「回到小爱」三种入口并存）。
 
-**v1.3 起支持标准化交付（BYOK）**：买家自带云端 API Key，音箱端 APK 直连端到端实时语音服务，
+**支持 BYOK 自带 Key 直连**：使用者自备云端 API Key，音箱端 APK 直连端到端实时语音服务，
 **不再必须配一台常开中转机器**；一个 APK 内含「默认端侧直连」与「可选局域网中转」两种模式，在设置页人工切换。
-同一个 APK 也可作为 `/vendor/app` 系统应用封进定制 `vendor.img`，配合一键刷机包交付。
+同一个 APK 也可作为 `/vendor/app` 系统应用安装。
 
 > 非官方个人项目，已在两台真实 LX04 上长期运行。
 > 适合愿意使用 ADB、Root 与 Docker 的动手玩家。其他型号尚未验证。
@@ -82,7 +82,7 @@ flowchart LR
 │   ├── scripts/        守护进程、开机自启、init rc、中转启动
 │   └── model/          唤醒词表与切换词表（纯文本，可直接改）
 ├── relay/              中转服务（NAS / 盒子 / Termux 上运行）
-├── tools/              构建脚本、模型下载、KWS 离线实验脚本、部署/重置/音量运维工具
+├── tools/              构建脚本、模型下载、KWS 离线实验脚本、部署/音量运维工具
 ├── tests/              Python 单元测试
 ├── config/             设备配置模板
 └── docs/               部署手册、改造总结报告、最终改造方案
@@ -98,7 +98,7 @@ flowchart LR
 |---|---|
 | LX04 触屏音箱 | 已开 ADB（`设置 → 关于 → 版本号` 连点 7 次打开开发者选项）并 root |
 | 一台常开机器 | **仅可选中转模式需要**（与音箱同一局域网，能跑 Docker 或 Termux） |
-| 豆包语音 API Key | 买家自备的云端 Key（BYOK），**本仓库不提供也不分发** |
+| 豆包语音 API Key | 自备的云端 Key（BYOK），**本仓库不提供也不分发** |
 | 工具链（仅构建 APK 时需要） | JDK 17、Android SDK 34 + build-tools 34.0.0、NDK r26d/r28c |
 
 ### 1. 配置中转
@@ -186,7 +186,7 @@ v1.3 UI 方案 A 将常驻按钮由 6 个收敛到 3 个（设置、结束对话
 | 小豆小豆 | `x iǎo d òu x iǎo d òu :3.0 #0.15` | 4/4 | 0/17 | 7/7 |
 | 小豆同学 | `x iǎo d òu t óng x ué :3.0 #0.15` | 4/4 | 0/17 | 7/7 |
 
-数据来源 `tools/kws_ship_config_test.py`（与设备同版本 sherpa-onnx 1.13.5，出货配置 = 候选词 + `回到小爱`，
+数据来源 `tools/kws_ship_config_test.py`（与设备同版本 sherpa-onnx 1.13.5，测试配置 = 候选词 + `回到小爱`，
 `max_active_paths=8`；召回含 `-30% / +0% / +20% / +60%` 四档语速）。
 
 选择结果落在 `files/wake_word`，词表写到 `files/model/wake.txt`；服务启动时用
@@ -220,32 +220,29 @@ h uí d ào x iǎo ài qǐ lái :3.0 #0.10 @回到小爱起来
 
 ---
 
-## v1.3 产品化交付（BYOK）
+## 运行模式与配置（BYOK）
 
 - **模式判定**：`files/relay_mode` 不存在即默认端侧直连；存在即切局域网中转。设置页人工切换，不做双 APK。
 - **扫码配置**：音箱 8080 本机页面固定为 `http://<音箱IP>:8080/update`（IP 动态获取，ZXing 二维码即此地址）；页面免 token 打开并内嵌当前访问令牌供 `/api/*` 调用，API 无令牌返回 403。手机扫码填 Key、自检、清除并轮换令牌、切模式、切换音色与唱歌开关、上传 APK 手动升级。
 - **中转 Web 配置页**：`relay_config.py` 由 `start_relay.sh` 守护，监听 `http://<中转盒IP>:8088`（`CONFIG_PORT` 可覆盖），同样采用内嵌访问令牌 + `/api/*` 鉴权；可查看中转与 Key 状态（仅末 4 位掩码）、保存并实测火山引擎 API Key、测试当前 Key、清除 Key，写入 `.secrets/volc-api-key`（0600）后下一个会话即时生效，无需重启音频中转；另提供「开启/停止中转服务」开关，通过 `data/stop` 让看门狗暂停重拉 18878，配置页 8088 常驻可随时恢复。
-- **音色与唱歌能力（v1.4.22）**：APP 设置抽屉与 Web 配置页共用「音色选择」下拉（Vivi 2.0、小何 3.0、团子 3.0、少儿故事 3.0、云舟 3.0、小天 3.0、小何 2.0、云舟 2.0、Tim/Dacey 3.0，另支持自定义复刻音色 ID）与「唱歌 / 联网」两个独立开关，选中高亮并同步显示版本号。`enable_music` 与 `enable_volc_websearch` 位于 `session.create` **顶层** `extension.dialog.extra`（与 `session` 平级，放在 `session` 内会被静默忽略），同一 Seeduplex 1.2.6.1 全双工会话内即可曲库唱歌、联网搜索并保留多轮对话与插话；发货重置恢复默认音色、唱歌与联网关闭。
-- **发货重置**：`python tools/factory_reset_speaker.py --ip <SPEAKER-IP>`（或 `--serial <USB-SERIAL>`）仅清除白名单凭证与标记，恢复默认直连并输出新配置地址。
+- **音色与唱歌能力（v1.4.22）**：APP 设置抽屉与 Web 配置页共用「音色选择」下拉（Vivi 2.0、小何 3.0、团子 3.0、少儿故事 3.0、云舟 3.0、小天 3.0、小何 2.0、云舟 2.0、Tim/Dacey 3.0，另支持自定义复刻音色 ID）与「唱歌 / 联网」两个独立开关，选中高亮并同步显示版本号。`enable_music` 与 `enable_volc_websearch` 位于 `session.create` **顶层** `extension.dialog.extra`（与 `session` 平级，放在 `session` 内会被静默忽略），同一 Seeduplex 1.2.6.1 全双工会话内即可曲库唱歌、联网搜索并保留多轮对话与插话。
 - **手动 OTA**：配置页上传 APK，校验同签名与 `assets/ota_version.txt`（`name|code|min_code`）防降级，root 守护 30 秒 watchdog 静默 `pm install -r`；无后台自动检测。
 - **系统应用与部署**：`python tools/deploy_lx04.py --serial <USB-SERIAL> --system-app --reboot` 将 APK 装为 `/vendor/app/Doubao/Doubao.apk` 并部署 4 个守护文件；`--apk-only` 日常覆盖安装，`--check` 只读核对。
 - **音量与播放流**：默认播报走 `STREAM_VOICE_CALL`（混音器 0 dB），`/sdcard/doubao_vol` 基准 13/20 每次切入补；若本机 HAL AEC 只参考 `STREAM_MUSIC`（如 250），在 `files/use_music_stream` 建标记即切 MUSIC 流，守护脚本将 stream 3 拉满 20/20，APK 侧默认 4× 数字补偿 ROM 固定 −12 dB 衰减，可用 `files/out_gain` 覆盖；`tools/set_volume.py` 查看与调整。
-- **一键刷机包**：定制 `vendor.img`（268 MiB ext4）含系统应用与守护脚本，已裁剪停用系统应用；放在原厂刷机 exe 同级同名目录即可覆盖壳内虚拟文件。仓库不分发刷机 exe 与厂商固件。
 
-### v1.4.9~1.4.24 交付基线（APK 1.4.24 / 131）
-- **应用内对话音量（1.4.24）**：APP 设置抽屉与 Web 配置页新增 0~100% 音量滑块（默认 80%），只改 APK 内数字增益（`play_gain`）与云端 `audio.output.loudness`，不修改系统音量与守护脚本档位；直连与中转两条链路生效，发货重置恢复 80%。
+### v1.4.9~1.4.24 功能演进（APK 1.4.24 / 131）
+- **应用内对话音量（1.4.24）**：APP 设置抽屉与 Web 配置页新增 0~100% 音量滑块（默认 80%），只改 APK 内数字增益（`play_gain`）与云端 `audio.output.loudness`，不修改系统音量与守护脚本档位；直连与中转两条链路生效。
 - **ASR 判停兜底（1.4.24）**：云端已下发 `transcription.started`/`delta` 但迟迟无 `completed`、且本地持续静音 800ms 时，主动发官方 `input_audio_buffer.commit` 触发判停，避免一直停在识别输入状态（直连与中转均支持）。
-- **免 Python 买家一键安装（1.4.23）**：`发货包/一键安装豆包.zip` 自带 `adb.exe` 与全部文件，买家双击 `.bat` 输入音箱 IP 即可把 APK 与 native libs 写入 `/vendor/app`（不执行 `pm install` 避免双份注册）、重启由 PackageManager 扫描为纯系统应用；VoiceService 首次启动自动生成默认 `service-config.json`，重启后 `.bat` 自动执行 `pm grant local.lx04.doubao.screen android.permission.RECORD_AUDIO`（从 `/data/app` 切到 `/vendor/app` 后 UID 会变化，必须重新授予录音权限，否则 AudioFlinger 拒绝录音、KWS 无法就绪），开机后扫码填 Key 即可使用。
 - **全双工与多轮**：按官方 Python/Web demo 全程持续推 `input_audio_buffer.append`，不发 mute/unmute；连续对话界面，会话内完整累积，点「结束对话」或说退出词才关闭会话。
-- **双向语音唤醒**：开机豆包模式，本地 KWS 词表 `你好豆包`（主词）+ `回到小爱` + `小爱同学`（切换词）；喊「小爱同学」豆包让麦给原生小爱，小爱模式 APK 以 `ACTION_PASSIVE` 被动常驻监听只听「你好豆包」，喊即切回豆包并进入对话；会话中云端 ASR 识别「小爱同学」同样退出切小爱。
-- **小爱切换让麦时序（守护脚本 1.4.25）**：`box/doubao_toggle.sh` 的 `to_xiaoai()` 必须先 `mivpm_restart` 让小爱 DSP 与录音通道就绪，再延时 3 秒（且确认 `curmode=xiaoai`）才发 `ACTION_PASSIVE`；切勿恢复「先 PASSIVE 占麦、再重启 mivpm」的旧顺序，否则小爱 `app.record.start` 会延迟约 1.9s、`MICO.policy` 报 `REQUEST_RET_NOT_ALLOW`，首句丢失需喊三次。若仍丢首句可延长到 5 秒，或回退小爱模式 `ACTION_PAUSE` 放麦。完整改法与验证命令见 `docs/小爱触屏音箱接入豆包-改造总结报告-去敏版.md` 第十七节。
+- **语音切换与让麦**：开机豆包模式，本地 KWS 词表 `你好豆包`（主词）+ `回到小爱` + `小爱同学`（切换词）；喊「小爱同学」豆包让麦给原生小爱，小爱模式 APK 以 `ACTION_PAUSE` 彻底放麦不占采集；切回豆包用音量 +/− 双键或设置页「切到豆包」；会话中云端 ASR 识别「小爱同学」同样退出切小爱。
+- **小爱切换让麦时序（守护脚本 1.4.26）**：`box/doubao_toggle.sh` 的 `to_xiaoai()` 先 `mivpm_restart` 让小爱 DSP 与录音通道就绪，再延时 3 秒（且确认 `curmode=xiaoai`）发 `ACTION_PAUSE`；watchdog 小爱模式分支同样发 `ACTION_PAUSE`。切勿恢复 `ACTION_PASSIVE`——它会持续占 `VOICE_COMMUNICATION` 1ch 与小爱 ASR 的 `VOICE_RECOGNITION` 3ch 抢麦，导致能唤醒但识别不了说话（`REQUEST_RET_NOT_ALLOW`）。完整改法与验证命令见 `docs/小爱触屏音箱接入豆包-改造总结报告-去敏版.md` 第十七节。
 - **回声与自打断治理**：两台播报期上行送纯静音（全 0 帧保活），本地高置信度 VAD（209 门限 2200 / 250 门限 2800 / 中转 2600，连续 120ms、2s 宽限、6s 冷却）独立判定插话并瞬时开闸 + `response.cancel`；云端 `transcription.started/completed` 不再无条件打断。250 中转采集与音量通路对齐直连版（`VOICE_COMMUNICATION + MONO` + HAL AEC + `capture=vc` 增益 1.0 + MUSIC 流 4× 补偿）。
 
 ### v1.4 会话收敛（APK 1.4.4 / 111）
 
 - **立刻打断**：点打断或播报中再说主唤醒词，立即清播放队列、冻结并丢弃在途 `response.*` 事件，等 `response.canceled`（5 秒兜底）后解除静音恢复聆听；会话采集与待机唤醒统一为 `VOICE_COMMUNICATION + MONO + AEC`（共享 `audioSessionId`），送 KWS 的音频经 AGC 归一化、门限 260，连续 3 块人声与 3 秒冷却防 TTS 回声自打断，正常音量即可插话，无需盖过播报（v1.4.7；`files/legacy_mic_barge`、`files/barge_min_rms`、`files/no_voice_interrupt`、`files/barge_debug` 可回退或调参）。
 - **语音结束**：ASR 文本命中显式结束语（`is_goodbye`）即清播放、关云端会话、回待机，排除「先不要结束对话」「再见是什么意思」等非结束句。
-- **基线一致**：1.4.4 同签名覆盖安装保留凭证与配置，并同步写入 `/vendor/app/Doubao/Doubao.apk` 与一键刷机包 `vendor.img` 基线。
+- **基线一致**：1.4.4 同签名覆盖安装保留凭证与配置，并同步写入 `/vendor/app/Doubao/Doubao.apk`。
 
 ---
 
@@ -254,8 +251,8 @@ h uí d ào x iǎo ài qǐ lái :3.0 #0.10 @回到小爱起来
 | 文档 | 内容 |
 |---|---|
 | [docs/TOGGLE_DEPLOY.md](docs/TOGGLE_DEPLOY.md) | 部署手册、切换链路、诊断命令 |
-| [docs/小爱触屏音箱接入豆包-改造总结报告-去敏版.md](docs/小爱触屏音箱接入豆包-改造总结报告-去敏版.md) | 全过程记录（v1.4）、问题与踩坑清单、产品化交付 |
-| [docs/小爱触屏音箱接入豆包-最终改造方案-去敏版.md](docs/小爱触屏音箱接入豆包-最终改造方案-去敏版.md) | 可复用方案（v1.4）、BYOK 双模式、系统应用与一键刷机交付 |
+| [docs/小爱触屏音箱接入豆包-改造总结报告-去敏版.md](docs/小爱触屏音箱接入豆包-改造总结报告-去敏版.md) | 全过程记录（v1.4）、问题与踩坑清单 |
+| [docs/小爱触屏音箱接入豆包-最终改造方案-去敏版.md](docs/小爱触屏音箱接入豆包-最终改造方案-去敏版.md) | 可复用方案（v1.4）、BYOK 双模式、系统应用与部署 |
 | [docs/architecture.md](docs/architecture.md) | 架构细节 |
 | [docs/quickstart.md](docs/quickstart.md) | 快速上手 |
 | [docs/build.md](docs/build.md) | 构建说明 |
@@ -288,7 +285,7 @@ adb logcat -d | grep -E "KWS_READY|WAKE_DISCRIM|MIC_FLOW|MIC_STARVED"
   没有完整全双工回声消除（需要参考信号 + 硬件支持）。
 - **唤醒仍是拼音 KWS 的天花板。** 换算法路线（如端侧流式 ASR 文本匹配）才谈得上彻底解决。
 - **切换词只做了一半。** 目前只支持语音「回到小爱」，没有语音「切到豆包」。
-- **不含账号与家长端。** BYOK、扫码配置、发货重置与手动 OTA 已具备，但没有账号体系、家长端、跨天记忆或内容审核。
+- **不含账号与家长端。** BYOK、扫码配置与手动 OTA 已具备，但没有账号体系、家长端、跨天记忆或内容审核。
 - **依赖原厂 mivpm 行为。** 小米系统桌面回收前台包的逻辑不受我们控制。
 
 完整的瓶颈分级与 P0/P1/P2 升级路线见

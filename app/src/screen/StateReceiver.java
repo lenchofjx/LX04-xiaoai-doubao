@@ -14,11 +14,24 @@ public final class StateReceiver extends BroadcastReceiver {
     static ConversationActivity visible;
     /** 冷启动场景下界面还没创建，先记下「需要直接展开设置抽屉」，onCreate 时消费。 */
     static boolean pendingOpenSettings;
+    /** 唤醒拉起界面时先展示全屏表情层，onResume 消费；need_key 时保持聊天页＋设置抽屉。 */
+    static boolean autoShowAvatar;
+    /** 当前情绪（端侧文本关键词 + 语音韵律融合推断）。 */
+    static String emotion="neutral";
     @Override public void onReceive(Context context,Intent intent) {
         String raw=intent.getStringExtra("payload");
         if(raw==null || raw.length()>24000)return;
         try {
             JSONObject data=new JSONObject(raw);
+            // 纯表情数据（电平 + 情绪，10Hz）只更新表情，不触发 render / 文本重绘。
+            if((data.has("level")||data.has("emotion"))&&data.length()<=2) {
+                if(data.has("emotion"))emotion=data.optString("emotion","neutral");
+                if(visible!=null) {
+                    if(data.has("level"))visible.setLevel(data.optInt("level",0));
+                    if(data.has("emotion"))visible.setEmotion(emotion);
+                }
+                return;
+            }
             if(data.optBoolean("reset_history",false)) {
                 previousUser="";previousAssistant="";previousStatus="";user="";assistant="";session="";currentId="";
                 transcript="";archivedKey="";
@@ -93,8 +106,11 @@ public final class StateReceiver extends BroadcastReceiver {
                 }
             }
             if(visible!=null)visible.render();
-            if(data.optBoolean("show",false))context.startActivity(new Intent(context,ConversationActivity.class)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_SINGLE_TOP));
+            if(data.optBoolean("show",false)) {
+                autoShowAvatar=!data.optBoolean("open_settings",false)&&!"need_key".equals(state);
+                context.startActivity(new Intent(context,ConversationActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_SINGLE_TOP));
+            }
             if(data.optBoolean("open_settings",false)) {
                 if(visible!=null)visible.openSettings();
                 else pendingOpenSettings=true;
