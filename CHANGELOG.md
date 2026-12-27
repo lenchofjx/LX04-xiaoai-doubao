@@ -1,3 +1,7 @@
+## [守护脚本 1.4.30] — 2026-12-27
+
+- **豆包模式对话页置顶防屏保**：结束对话后 `ConversationActivity` 仍在前台，但小爱桌面空闲超时启动 `com.xiaomi.micolauncher/.module.lockscreen.LockScreenActivity` 会把它顶掉。新增 `top_watch` 后台轮询（2s）：仅当 `curmode=doubao` 且前台为小爱屏保时，拉回对话页置顶；不干扰主动回桌面，小爱模式完全不干预。209 模拟屏保验证：2 秒内命中 `top_watch: lockscreen -> bring conversation to front` 并恢复前台。
+
 ## [1.5.6] — 2026-12-27
 
 - **用户输入驱动表情**：`EmotionEngine.feedUserText()` 从 `input_audio_transcription.delta/completed` 识别显式表情指令（「给一个开心的表情」「生气的样子」「笑一个」「收起表情」等），命中后强制保持 8 秒且优先级高于回复文本与韵律；要求带明确指令词或短句（≤8 字），防长句闲聊误触发。

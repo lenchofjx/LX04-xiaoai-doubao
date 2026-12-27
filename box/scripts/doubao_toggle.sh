@@ -49,6 +49,7 @@ KEY0=$D/doubao_key0
 KEY1=$D/doubao_key1
 KPID=$D/doubao_keyloop.pid
 WKPID=$D/doubao_wake_watch.pid
+TOPPID=$D/doubao_top_watch.pid
 ACTIVE=$D/doubao_xiaoai_active
 LASTACT=$D/doubao_xiaoai_last_act
 WAKESTART=$D/doubao_xiaoai_wake_start
@@ -603,6 +604,29 @@ case "$1" in
     ) &
     echo "$wpid $!" > "$WKPID"
     log "wake_watch started (pid $(cat "$WKPID"))"
+
+    # ---- 豆包模式对话页置顶（1.4.30）----
+    # 结束对话后 ConversationActivity 仍在前台，但小爱桌面空闲超时会起
+    # com.xiaomi.micolauncher/.module.lockscreen.LockScreenActivity 把对话页顶掉。
+    # 只在豆包模式 + 屏保出现时把对话页拉回前台；不干扰主动回桌面，也不影响小爱模式。
+    if [ -f "$TOPPID" ]; then
+        for p in $(cat "$TOPPID" 2>/dev/null); do kill "$p" 2>/dev/null; done
+    fi
+    (
+        while :; do
+            sleep 2
+            [ "$(curmode)" = "doubao" ] || continue
+            top=$(dumpsys activity activities 2>/dev/null | grep -m1 "mResumedActivity" || true)
+            case "$top" in
+                *"com.xiaomi.micolauncher"*"LockScreenActivity"*)
+                    am start -n "$PKG/.ConversationActivity" -f 0x10000000 >/dev/null 2>&1
+                    log "top_watch: lockscreen -> bring conversation to front"
+                    ;;
+            esac
+        done
+    ) &
+    echo $! > "$TOPPID"
+    log "top_watch started (pid $(cat "$TOPPID"))"
 
     # 看门狗：小爱模式下豆包被 com.xiaomi.micolauncher force-stop 后会变冷启动，
     # 用户再按键切回豆包就要等 10 秒（进程 + 唤醒模型 + DSP 全都要重来）。
