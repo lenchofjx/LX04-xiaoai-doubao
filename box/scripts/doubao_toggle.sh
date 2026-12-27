@@ -48,6 +48,10 @@ RAW=$D/doubao_raw.txt
 KEY0=$D/doubao_key0
 KEY1=$D/doubao_key1
 KPID=$D/doubao_keyloop.pid
+WKPID=$D/doubao_wake_watch.pid
+ACTIVE=$D/doubao_xiaoai_active
+LASTACT=$D/doubao_xiaoai_last_act
+WAKESTART=$D/doubao_xiaoai_wake_start
 PIDF=$D/doubao_toggle.pid
 VPM=/system/bin/MiVpmClient
 WUWSTATE=$D/doubao_wuw.state
@@ -286,7 +290,7 @@ to_xiaoai() {
     mivpm_restart
     echo enabled > "$WUWSTATE"
     wm=$(wait_until mivpm_up 4000)
-    ( sleep 3; [ "$(curmode)" = "xiaoai" ] && { log "PASSIVE delayed start (3s after mivpm restart)"; am start-foreground-service -a "$ACTION_PASSIVE" -n "$SVC" >/dev/null 2>&1; } ) &
+    ( sleep 3; [ "$(curmode)" = "xiaoai" ] && [ ! -f "$ACTIVE" ] && { log "PASSIVE delayed start (3s after mivpm restart)"; am start-foreground-service -a "$ACTION_PASSIVE" -n "$SVC" >/dev/null 2>&1; } ) &
     ws=0
     # 【绝对不要 am start 小爱桌面】com.xiaomi.micolauncher 一回到前台就会 force-stop 豆包
     # （logcat: "Force stopping local.lx04.doubao.screen appid=10047 ... from pid 1021"，
@@ -549,6 +553,55 @@ case "$1" in
             vpm_disable_wuw
         ) &
     fi
+    # ---- 小爱唤醒协同让麦（1.4.28）----
+    # 小爱唤醒瞬间（msg.what=5007 比 2004 早约 1.4s）发 PAUSE 放麦，
+    # 回答播报结束（MSG_TTS_PLAY_FINISH，仅对应回答 TTS，不包括唤醒提示音）+2s
+    # 立刻恢复 PASSIVE，保证小爱播完约 3 秒即可喊「你好豆包」切回。
+    # 另加 30s 超时兜底，防止唤醒被仲裁取消等场景漏掉 TTS_FINISH 导致一直 PAUSE。
+    if [ -f "$WKPID" ]; then
+        for p in $(cat "$WKPID" 2>/dev/null); do kill "$p" 2>/dev/null; done
+    fi
+    (
+        rm -f "$ACTIVE" "$WAKESTART"
+        logcat -T 1 -s MICO.speech:I MICO.policy:I 2>/dev/null | while IFS= read -r line; do
+            [ "$(curmode)" = "xiaoai" ] || continue
+            case "$line" in
+                *"msg.what=5007"*|*"msg.what=2004"*)
+                    [ -f "$ACTIVE" ] || date +%s > "$WAKESTART"
+                    touch "$ACTIVE"
+                    am start-foreground-service -a "$ACTION_PAUSE" -n "$SVC" >/dev/null 2>&1
+                    log "wake_watch: xiaoai wake -> PAUSE"
+                    ;;
+                *"MSG_TTS_PLAY_FINISH"*)
+                    [ -f "$ACTIVE" ] || continue
+                    rm -f "$ACTIVE" "$WAKESTART"
+                    ( sleep 2; [ "$(curmode)" = "xiaoai" ] && [ ! -f "$ACTIVE" ] && {
+                        am start-foreground-service -a "$ACTION_PASSIVE" -n "$SVC" >/dev/null 2>&1
+                        log "wake_watch: tts finish -> PASSIVE"
+                    } ) &
+                    ;;
+            esac
+        done
+    ) &
+    wpid=$!
+    (
+        while :; do
+            sleep 3
+            [ "$(curmode)" = "xiaoai" ] || continue
+            [ -f "$ACTIVE" ] || continue
+            now=$(date +%s)
+            st=$(cat "$WAKESTART" 2>/dev/null)
+            case "$st" in ''|*[!0-9]*) continue ;; esac
+            if [ $((now - st)) -ge 30 ]; then
+                rm -f "$ACTIVE" "$WAKESTART"
+                am start-foreground-service -a "$ACTION_PASSIVE" -n "$SVC" >/dev/null 2>&1
+                log "wake_watch: 30s timeout -> PASSIVE"
+            fi
+        done
+    ) &
+    echo "$wpid $!" > "$WKPID"
+    log "wake_watch started (pid $(cat "$WKPID"))"
+
     # 看门狗：小爱模式下豆包被 com.xiaomi.micolauncher force-stop 后会变冷启动，
     # 用户再按键切回豆包就要等 10 秒（进程 + 唤醒模型 + DSP 全都要重来）。
     # 对策：发现进程没了就立刻用 ACTION_PASSIVE 把它「预热」起来 ——
@@ -569,7 +622,7 @@ case "$1" in
                 m=$(curmode)
                 if [ "$m" = "xiaoai" ]; then
                     # 进程没了：立刻 PASSIVE 预热（进程与模型在内存，只听主词保活语音入口）。
-                    if [ -z "$(pkgpid)" ]; then
+                    if [ -z "$(pkgpid)" ] && [ ! -f "$ACTIVE" ]; then
                         am start-foreground-service -a "$ACTION_PASSIVE" -n "$SVC" >/dev/null 2>&1
                         log "watchdog: 豆包被回收，已 PASSIVE 预热拉起（保活小爱→豆包语音入口）"
                     fi

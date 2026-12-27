@@ -15,10 +15,12 @@ public final class WakeEndpoint {
     /** 测试窗口长度。4 秒够说两遍唤醒词，又不至于让用户等太久。 */
     private static final long TEST_MS=4000;
     /** 语音切换命中后的冷却 / 抑制窗口：请求已发出、守护进程还没 PAUSE 的这几百毫秒里，
-     *  别让同一句话又把主词带进一次对话。两个窗口都取 5 秒，覆盖一次切换的全过程。
+     *  别让同一句话又把主词带进一次对话。冷却 3 秒防「回到小爱」尾音重复触发，
+     *  抑制 2 秒防同一句带进对话；缩短自 5 秒以消除「回到小爱」后要等 1~2 秒才能
+     *  再喊「你好豆包」的迟滞（守护进程 3 秒后发 PASSIVE 已覆盖让麦窗口）。
      *  【2026-12-09】切回豆包（ACTION_RESUME）时会把 lastSwitchAt 清零，避免窗口把
      *  刚切回来后的第一句「豆包」也吞掉。 */
-    private static final long SWITCH_COOLDOWN_MS=5000, SWITCH_SUPPRESS_MS=5000;
+    private static final long SWITCH_COOLDOWN_MS=3000, SWITCH_SUPPRESS_MS=2000;
     /** 命中切换词后，最多等守护进程 PAUSE 多久。等到了就不采集（绝不与小爱双活）。 */
     private static final long SWITCH_WAIT_PAUSE_MS=3000;
     private static volatile long lastSwitchAt=-100000L;

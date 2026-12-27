@@ -48,6 +48,8 @@ public final class StateReceiver extends BroadcastReceiver {
                 if("standby".equals(incoming)&&!incoming.equals(state)) {
                     transcript="";archivedKey="";
                     previousUser="";previousAssistant="";previousStatus="";
+                    // 结束对话后清空上一轮文本，让「说声唤醒词，开始聊天」提示可见。
+                    user="";assistant="";
                 }
                 state=incoming;
             }

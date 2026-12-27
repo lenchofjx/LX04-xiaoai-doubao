@@ -850,9 +850,15 @@ public final class ConversationActivity extends Activity {
         boolean atBottom=currentBox.getHeight()-scroll.getHeight()-scroll.getScrollY()<dp(60);
         String wakeLabel=WakeWords.byId(WakeWords.currentId(getFilesDir())).label;
         if(state.equals("need_key")) {
+            user.setTextColor(Color.parseColor("#D5E1F3"));
             setText(user,"请先配置 API Key\n已打开设置页：手机扫码或电脑打开下方地址，填写你自己的火山引擎 API Key，保存后喊「"
                 +wakeLabel+"」即可对话。");
+        } else if(state.equals("standby")||state.equals("stopped")||state.equals("error")) {
+            // 待机 / 结束对话 / 异常：常驻醒目唤醒提示，不再被上一轮文本挤掉。
+            user.setTextColor(Color.parseColor("#83DDC7"));
+            setText(user,"说声「"+wakeLabel+"」，开始聊天");
         } else {
+            user.setTextColor(Color.parseColor("#D5E1F3"));
             StringBuilder sb=new StringBuilder(StateReceiver.transcript);
             if(!StateReceiver.user.isEmpty())sb.append("你：").append(StateReceiver.user).append("\n");
             if(!StateReceiver.assistant.isEmpty())sb.append("豆包：").append(StateReceiver.assistant);
@@ -862,7 +868,8 @@ public final class ConversationActivity extends Activity {
                 ?((state.equals("standby")||state.equals("connecting"))?"说声「"+wakeLabel+"」，开始聊天":"正在听你说…")
                 :content);
         }
-        setText(footer,state.equals("stopped")?"服务已停止":"同一会话连续对话 · 点「结束对话」退出");
+        setText(footer,state.equals("stopped")?"服务已停止"
+            :(state.equals("standby")||state.equals("error")?"点「开始对话」或直接喊「"+wakeLabel+"」":"同一会话连续对话 · 点「结束对话」退出"));
         renderedTurn=StateReceiver.currentId;
         if(changed||atBottom)scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));
         if(face!=null)face.setState(state);

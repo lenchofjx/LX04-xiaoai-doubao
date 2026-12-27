@@ -6,10 +6,19 @@
 - **权限基线工具（1.5.2）**：`tools/permission_baseline.py`（save/show/restore）记录 `persist.mi.aivs.ip`、micolauncher 两项 app-op、HOME、doubao_mode 到 `/sdcard/doubao_permission_baseline.txt`，已有基线拒绝覆盖，恢复时原无记录用 `default`、空属性回写空值。
 - **播报增益百分比档位（1.5.2）**：`files/api_gain_percent`（−20%~+60%、10% 一档、默认 0%），设置抽屉、Web 配置页与 `tools/set_volume.py --gain-percent` 同步，只调豆包回答不改系统音量；顺带修复 `set_volume.py` 在无 `su` 设备上的写文件问题。
 
-## [守护脚本 1.4.26] — 2026-12-27
+## [1.5.4] — 2026-12-27
 
-- **小爱模式识别不了说话**：1.4.25 的 `ACTION_PASSIVE` 延迟 3 秒只让过首次唤醒，之后豆包持续占 `VOICE_COMMUNICATION` 1ch（uid 10040），与小爱 ASR 的 `VOICE_RECOGNITION` 3ch（uid 0）抢麦，`MICO.policy` 报 `REQUEST_RET_NOT_ALLOW`。
-- `to_xiaoai()` 与 watchdog 小爱模式分支统一改发 `ACTION_PAUSE` 彻底放麦；放弃「小爱模式喊你好豆包」语音切回入口，改用音量双键或设置页「切到豆包」。209/250 双机回归：切换日志出现 `PAUSE delayed start`，录音会话只剩小爱 3ch，`REQUEST_RET_NOT_ALLOW` 归零。
+- **待机唤醒提示**：结束对话回到 `standby` 时同步清空 `user`/`assistant`，常驻显示「说声「<当前唤醒词>」，开始聊天」（青绿色），底栏同步提示；不再被上一轮文本挤掉。
+- **切换抑制窗口缩短**：`WakeEndpoint` 的 `SWITCH_COOLDOWN_MS` 5000→3000、`SWITCH_SUPPRESS_MS` 5000→2000，消除「回到小爱」后要等 1~2 秒才能再喊「你好豆包」的迟滞，仍保留尾音与同句防误触。
+
+## [1.5.3] — 2026-12-27
+
+- **播报增益滑块修复**：`refreshVoicePanel()` 把百分比直接当 SeekBar 进度（`percent+20` 为 0~80，而 `max=8`），导致数字变、滑块不动；改为 `(percent+20)/10`。
+
+## [守护脚本 1.4.28] — 2026-12-27
+
+- **小爱唤醒协同让麦**：实测 `MSG_TTS_PLAY_FINISH` 只对应回答 TTS 结束（唤醒提示音结束不触发），故保留旧的快速恢复节奏：`msg.what=5007`（比 `2004` 早约 1.4s）发 `ACTION_PAUSE` 放麦，`MSG_TTS_PLAY_FINISH` +2 秒恢复 `ACTION_PASSIVE`，小爱回答播完约 3 秒即可喊「你好豆包」切回；另加 30 秒超时兜底防漏事件。
+- 曾试过 1.4.26 `ACTION_PAUSE` 彻底放麦（失去双语音唤醒）与 1.4.27 静默 10 秒恢复（拖慢切回），均已回退；1.4.25 的 PASSIVE + 3 秒延迟仍是让麦基线。
 
 # 变更日志
 
