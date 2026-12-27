@@ -74,6 +74,8 @@ public final class ConversationActivity extends Activity {
     String renderedTurn="";
     /** 已经在回桌面的路上：翻译成「别再响应第二次切换广播」，否则会重复 finish / 重复跳桌面。 */
     boolean leaving;
+    /** leaving 标志有效期：只保护切回小爱后 1.5s 内的被动 resume，过期后点图标视为主动进入。 */
+    private long leavingAt=0L;
     private final android.os.Handler handler=new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable hideHint=new Runnable(){public void run() {
         hint.animate().alpha(0f).translationY(dp(6)).setDuration(200).withEndAction(new Runnable(){
@@ -88,6 +90,11 @@ public final class ConversationActivity extends Activity {
     /** 豆包是否已让出麦克风（= 当前在小爱模式）。语音键切走后本进程仍活着，静态标志最可靠。 */
     private boolean micPaused() {
         try {return Class.forName("SessionControl").getField("paused").getBoolean(null);}
+        catch(Throwable ignored){return false;}
+    }
+    /** 小爱模式被动监听（paused=false, passive=true）：同样不是豆包模式，点图标进来必须抢回麦。 */
+    private boolean micPassive() {
+        try {return Class.forName("SessionControl").getField("passive").getBoolean(null);}
         catch(Throwable ignored){return false;}
     }
     /** 统一的提示交互：底部浮起一层胶囊，自动消失，不改状态行文字。 */
@@ -108,7 +115,7 @@ public final class ConversationActivity extends Activity {
      *  进程没了也要保证模式真的切过去，否则界面在桌面、豆包还以为自己握着麦克风。 */
     void switchToXiaoai() {
         if(leaving)return;
-        leaving=true;
+        leaving=true;leavingAt=System.currentTimeMillis();
         showHint("正在切回小爱…");
         requestSwitch("xiaoai");
         command("end");
@@ -123,7 +130,7 @@ public final class ConversationActivity extends Activity {
      *  置位后 onResume 会消费掉这个标志并跳过自动抢麦，用户之后主动点磁贴进来
      *  时 leaving 已被消费，仍然能自动要回麦克风。 */
     void leaveToHome(String message,int delayMs) {
-        leaving=true;
+        leaving=true;leavingAt=System.currentTimeMillis();
         if(message!=null&&!message.isEmpty())showHint(message);
         handler.postDelayed(new Runnable(){public void run() {goHome();}},Math.max(0,delayMs));
     }
@@ -812,7 +819,7 @@ public final class ConversationActivity extends Activity {
         // 页面被系统短暂 resume 时会立刻发 doubao 请求，把小爱模式又改回豆包。
         // 现在：leaving=true 的这次 resume 跳过自动抢麦（并消费掉标志），
         // 用户之后主动点磁贴进来时标志已是 false，仍然自动要回麦克风。
-        boolean returningFromLeave=leaving;
+        boolean returningFromLeave=leaving && (System.currentTimeMillis()-leavingAt<1500L);
         leaving=false;
         render();
         if(StateReceiver.autoShowAvatar) {
@@ -822,8 +829,8 @@ public final class ConversationActivity extends Activity {
         }
         // 从小爱模式点「豆包对话」磁贴进来时，服务还停在 PAUSE（麦克风让给小爱）。
         // 这一页就是豆包意图本身，直接要回麦克风，用户不用再去按音量双键。
-        System.out.println("RESUME paused="+micPaused()+" fromLeave="+returningFromLeave);
-        if(!returningFromLeave&&micPaused()) {requestSwitch("doubao");showHint("正在切换回豆包…");}
+        System.out.println("RESUME paused="+micPaused()+" passive="+micPassive()+" fromLeave="+returningFromLeave);
+        if(!returningFromLeave&&(micPaused()||micPassive())) {requestSwitch("doubao");showHint("正在切换回豆包…");}
     }
     @Override protected void onPause() {
         if(face!=null)face.setPaused(true);

@@ -1,3 +1,9 @@
+## [1.5.7~1.5.8] — 2026-12-27
+
+- **点图标启动必须进豆包模式（1.5.7）**：小爱模式 PASSIVE（`paused=false, passive=true`）下 `ConversationActivity.onResume()` 原先只判 `micPaused()`，导致点图标打开对话页却未切模式、`doubao_mode` 仍为 `xiaoai`（屏保置顶与小爱唤醒仲裁都失效）。新增 `micPassive()` 判定，PAUSE 或 PASSIVE 均自动写 `doubao` 切换请求。
+- **leaving 标志加 1.5 秒有效期（1.5.8）**：切回小爱遗留的 `leaving=true` 若未被消费，会把用户随后主动点图标的 resume 误判成「离开后的短暂 resume」而吞掉切模式请求。加 `leavingAt` 时间戳，超过 1.5s 的 resume 一律视为主动进入。
+- 250 端到端验证：`xiaoai + passive` → 点图标 → 自动 `switch -> DOUBAO`、`MODE=doubao` → 模拟屏保 → 2s 内 `top_watch` 拉回对话页置顶。
+
 ## [守护脚本 1.4.30] — 2026-12-27
 
 - **豆包模式对话页置顶防屏保**：结束对话后 `ConversationActivity` 仍在前台，但小爱桌面空闲超时启动 `com.xiaomi.micolauncher/.module.lockscreen.LockScreenActivity` 会把它顶掉。新增 `top_watch` 后台轮询（2s）：仅当 `curmode=doubao` 且前台为小爱屏保时，拉回对话页置顶；不干扰主动回桌面，小爱模式完全不干预。209 模拟屏保验证：2 秒内命中 `top_watch: lockscreen -> bring conversation to front` 并恢复前台。
