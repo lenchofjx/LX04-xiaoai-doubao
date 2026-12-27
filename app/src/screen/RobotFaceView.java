@@ -10,13 +10,14 @@ import android.os.Looper;
 import android.util.AttributeSet;
 import android.view.View;
 
-/** 全屏大眼睛表情：整屏即脸，青色圆环眼 + 白色眼珠 + 青色微笑弧，7 种情绪 + 10 状态联动，纯 Canvas 零依赖。 */
+/** 全屏大眼睛表情：整屏即脸，青色圆环眼 + 白色眼珠 + 青色微笑弧，8 种情绪 + 10 状态联动，纯 Canvas 零依赖。 */
 public final class RobotFaceView extends View {
     private static final int BG = Color.parseColor("#08131E");
     private static final int CYAN = Color.parseColor("#5FE0E0");
     private static final int WHITE = Color.parseColor("#FFFFFF");
     private static final int DIM = Color.parseColor("#335061");
     private static final int SAD_CYAN = Color.parseColor("#4D9FB8");
+    private static final int ANGRY = Color.parseColor("#FF7A6B");
     private static final int BLUSH = Color.parseColor("#7FE4D8");
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -217,6 +218,15 @@ public final class RobotFaceView extends View {
             halo = 0.18f;
             smile = 0.72f;
             targetGazeY = r * 0.06f;
+        } else if ("angry".equals(emotion)) {
+            ringColor = ANGRY;
+            brows = true;
+            scaleX = 0.96f; scaleY = 0.82f + 0.02f * (float) Math.sin(phase * 2.2f);
+            halo = 0.50f + lv * 0.20f;
+            smile = 0.90f;
+            mouthShape = 1;
+            targetGazeX = 0f;
+            targetGazeY = r * 0.05f;
         }
 
         smSx += (scaleX - smSx) * 0.22f;
@@ -235,12 +245,15 @@ public final class RobotFaceView extends View {
             paint.setAlpha(255);
         }
         if (brows) {
+            boolean angry = "angry".equals(emotion);
             paint.setStyle(Paint.Style.STROKE);
-            paint.setColor(ringColor);
-            paint.setStrokeWidth(stroke * 0.65f);
+            paint.setColor(angry ? ANGRY : ringColor);
+            paint.setStrokeWidth(stroke * (angry ? 0.95f : 0.65f));
             paint.setStrokeCap(Paint.Cap.ROUND);
-            canvas.drawLine(cx1 - r * 0.55f, cy - r * 1.42f, cx1 + r * 0.45f, cy - r * 1.18f, paint);
-            canvas.drawLine(cx2 + r * 0.55f, cy - r * 1.42f, cx2 - r * 0.45f, cy - r * 1.18f, paint);
+            float outerY = angry ? cy - r * 1.30f : cy - r * 1.42f;
+            float innerY = angry ? cy - r * 0.98f : cy - r * 1.18f;
+            canvas.drawLine(cx1 - r * 0.62f, outerY, cx1 + r * 0.48f, innerY, paint);
+            canvas.drawLine(cx2 + r * 0.62f, outerY, cx2 - r * 0.48f, innerY, paint);
         }
 
         drawEye(canvas, cx1, cy, r, stroke, smSx, smSy, smHalo, ringColor,

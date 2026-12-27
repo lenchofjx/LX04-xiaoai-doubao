@@ -210,6 +210,12 @@ public final class DoubaoDirectSession {
                         startUser(itemId);
                     }
                     current.put("user", shortText(value, 1200, false));
+                    String cmdEmotion = EmotionEngine.feedUserText(value);
+                    if (cmdEmotion != null) {
+                        UiBridge.avatarEmotion(cmdEmotion);
+                        System.out.println("AVATAR_CMD user=\"" + shortText(value, 40, true)
+                                + "\" -> " + cmdEmotion);
+                    }
                     if (kind.endsWith(".completed")) {
                         asrOpen = false;
                         current.put("status", "thinking");

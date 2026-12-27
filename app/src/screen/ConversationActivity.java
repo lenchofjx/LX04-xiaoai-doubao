@@ -691,13 +691,14 @@ public final class ConversationActivity extends Activity {
         else if("error".equals(s))label="连接异常";
         else if("selftest".equals(s))label="唤醒测试";
         String emo="",e=StateReceiver.emotion;
-        if("speaking".equals(s)&&e!=null&&!e.isEmpty()&&!"neutral".equals(e)) {
+        if(e!=null&&!e.isEmpty()&&!"neutral".equals(e)) {
             if("happy".equals(e))emo=" · 开心";
             else if("sad".equals(e))emo=" · 难过";
             else if("excited".equals(e))emo=" · 兴奋";
             else if("anxious".equals(e))emo=" · 着急";
             else if("surprised".equals(e))emo=" · 惊讶";
             else if("gentle".equals(e))emo=" · 温柔";
+            else if("angry".equals(e))emo=" · 生气";
         }
         setText(avatarStatus,label+emo+" · 点此回聊天");
     }

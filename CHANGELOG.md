@@ -1,3 +1,8 @@
+## [1.5.6] — 2026-12-27
+
+- **用户输入驱动表情**：`EmotionEngine.feedUserText()` 从 `input_audio_transcription.delta/completed` 识别显式表情指令（「给一个开心的表情」「生气的样子」「笑一个」「收起表情」等），命中后强制保持 8 秒且优先级高于回复文本与韵律；要求带明确指令词或短句（≤8 字），防长句闲聊误触发。
+- **新增「生气」表情**：`angry` 为第 8 种情绪，暖红 `#FF7A6B` 眼环 + 粗「八」字下压眉 + 收窄眼环 + 下弯嘴；悬浮胶囊在所有状态下同步情绪标签（不再限定 speaking）。
+
 ## [1.5.5] — 2026-12-27
 
 - **双向唤醒协同放麦**：小爱模式被动监听（PASSIVE）下，豆包先听到「小爱同学 / 回到小爱」时主动 `paused=true` 放麦，让小爱 ASR 独占 `VOICE_RECOGNITION` 3ch，避免双路采集并存导致「小爱同学要喊两遍」；同时写 `WAKESTART`/`ACTIVE` 接入 `wake_watch` 的 TTS_FINISH+2s 恢复或 10s 兜底。
