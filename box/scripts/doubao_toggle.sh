@@ -284,13 +284,15 @@ to_xiaoai() {
     # mivpm 一直在跑但被豆包抢占过，必须重启一次它才能重新听见人说话。
     # 重启后上层 MICO.speech 会自动发 EN_VOICE_WAKEUP 重新打开唤醒（实测 13:43:08），
     # 上次 DIS_VOICE_WAKEUP 的关闭状态随之清空，所以这里不需要显式发 enwakeup。
-    # 【1.4.25 让麦时序】先重启 mivpm 让小爱 DSP 与录音通道就绪，再延迟发 PASSIVE：
-    # 延迟 3 秒覆盖小爱唤醒 + 首句识别窗口，避免与 voice recognition 3ch 抢内置麦克风；
-    # 1.4.26 曾改 PAUSE 彻底放麦，因失去「你好豆包」语音切回入口已回退。
+    # 【1.4.29 让麦时序】先重启 mivpm 让小爱 DSP 与录音通道就绪，再延迟 1 秒发 PASSIVE：
+    # 小爱唤醒瞬间的放麦已由 wake_watch 事件协同接管（msg.what=5007 -> PAUSE，
+    # 比小爱 app.record.start 早约 1.9s），无需再固定等 3 秒，消除「回到小爱」后
+    # 要等 1~2 秒才能喊「你好豆包」的迟滞。1.4.26 曾改 PAUSE 彻底放麦，因失去
+    # 双语音唤醒已回退；1.4.25 的 PASSIVE 仍是基线。
     mivpm_restart
     echo enabled > "$WUWSTATE"
     wm=$(wait_until mivpm_up 4000)
-    ( sleep 3; [ "$(curmode)" = "xiaoai" ] && [ ! -f "$ACTIVE" ] && { log "PASSIVE delayed start (3s after mivpm restart)"; am start-foreground-service -a "$ACTION_PASSIVE" -n "$SVC" >/dev/null 2>&1; } ) &
+    ( sleep 1; [ "$(curmode)" = "xiaoai" ] && [ ! -f "$ACTIVE" ] && { log "PASSIVE delayed start (1s after mivpm restart)"; am start-foreground-service -a "$ACTION_PASSIVE" -n "$SVC" >/dev/null 2>&1; } ) &
     ws=0
     # 【绝对不要 am start 小爱桌面】com.xiaomi.micolauncher 一回到前台就会 force-stop 豆包
     # （logcat: "Force stopping local.lx04.doubao.screen appid=10047 ... from pid 1021"，
@@ -557,7 +559,7 @@ case "$1" in
     # 小爱唤醒瞬间（msg.what=5007 比 2004 早约 1.4s）发 PAUSE 放麦，
     # 回答播报结束（MSG_TTS_PLAY_FINISH，仅对应回答 TTS，不包括唤醒提示音）+2s
     # 立刻恢复 PASSIVE，保证小爱播完约 3 秒即可喊「你好豆包」切回。
-    # 另加 30s 超时兜底，防止唤醒被仲裁取消等场景漏掉 TTS_FINISH 导致一直 PAUSE。
+    # 每次新唤醒刷新 WAKESTART，10s 无新唤醒且漏掉 TTS_FINISH 才兜底恢复 PASSIVE。
     if [ -f "$WKPID" ]; then
         for p in $(cat "$WKPID" 2>/dev/null); do kill "$p" 2>/dev/null; done
     fi
@@ -567,7 +569,7 @@ case "$1" in
             [ "$(curmode)" = "xiaoai" ] || continue
             case "$line" in
                 *"msg.what=5007"*|*"msg.what=2004"*)
-                    [ -f "$ACTIVE" ] || date +%s > "$WAKESTART"
+                    date +%s > "$WAKESTART"
                     touch "$ACTIVE"
                     am start-foreground-service -a "$ACTION_PAUSE" -n "$SVC" >/dev/null 2>&1
                     log "wake_watch: xiaoai wake -> PAUSE"
@@ -592,10 +594,10 @@ case "$1" in
             now=$(date +%s)
             st=$(cat "$WAKESTART" 2>/dev/null)
             case "$st" in ''|*[!0-9]*) continue ;; esac
-            if [ $((now - st)) -ge 30 ]; then
+            if [ $((now - st)) -ge 10 ]; then
                 rm -f "$ACTIVE" "$WAKESTART"
                 am start-foreground-service -a "$ACTION_PASSIVE" -n "$SVC" >/dev/null 2>&1
-                log "wake_watch: 30s timeout -> PASSIVE"
+                log "wake_watch: 10s timeout -> PASSIVE"
             fi
         done
     ) &
