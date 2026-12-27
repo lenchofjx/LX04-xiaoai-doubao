@@ -404,10 +404,25 @@ public final class WakeEndpoint {
                     probe("WAKE_DECIDE word="+hitWord+" switch="+isSwitch
                         +" passive="+SessionControl.passive+" cost_ms="+(now-tHit));
                     if(SessionControl.passive) {
-                        // 小爱模式被动常驻监听：只补「小爱→豆包」这一条语音入口。
-                        // 「小爱同学 / 回到小爱」在这里必须忽略（否则小爱唤醒会被豆包抢走），
+                        // 小爱模式被动常驻监听：只补「小爱→豆包」这一条语音入口，
                         // 主词命中则写 doubao 请求让守护进程切回豆包模式，并立刻进入会话。
-                        if(isSwitch) {engine.reset();continue;}
+                        if(isSwitch) {
+                            // 【1.5.5 协同放麦】豆包先听到「小爱同学 / 回到小爱」时主动放麦，
+                            // 让小爱 ASR 独占 VOICE_RECOGNITION 3ch，避免双路采集导致
+                            // 「小爱同学要喊两遍才识别」。只放麦不改模式，由 wake_watch 的
+                            // MSG_TTS_PLAY_FINISH+2s（或 10s 兜底）恢复 PASSIVE。
+                            engine.reset();
+                            SessionControl.paused=true;
+                            try {
+                                new File("/data/data/local.lx04.doubao.screen/files/paused").createNewFile();
+                                java.io.FileOutputStream fo=new java.io.FileOutputStream("/sdcard/doubao_xiaoai_wake_start");
+                                fo.write(String.valueOf(System.currentTimeMillis()/1000L).getBytes());
+                                fo.close();
+                                new File("/sdcard/doubao_xiaoai_active").createNewFile();
+                            }catch(Exception ignored){}
+                            System.out.println("VOICE_SWITCH passive heard switch word -> PAUSE release mic for xiaoai");
+                            continue;
+                        }
                         lastSwitchAt=now;
                         engine.reset();
                         writeRequest(reqExt,reqInt,"doubao");

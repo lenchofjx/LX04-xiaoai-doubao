@@ -1,3 +1,7 @@
+## [1.5.5] — 2026-12-27
+
+- **双向唤醒协同放麦**：小爱模式被动监听（PASSIVE）下，豆包先听到「小爱同学 / 回到小爱」时主动 `paused=true` 放麦，让小爱 ASR 独占 `VOICE_RECOGNITION` 3ch，避免双路采集并存导致「小爱同学要喊两遍」；同时写 `WAKESTART`/`ACTIVE` 接入 `wake_watch` 的 TTS_FINISH+2s 恢复或 10s 兜底。
+
 ## [守护脚本 1.4.29] — 2026-12-27
 
 - **「回到小爱」后立刻喊豆包的迟滞**：实测根因在 `to_xiaoai()` 固定 `sleep 3` 才发 `ACTION_PASSIVE`（切回小爱→PASSIVE 就绪共 4 秒），而非 APK 的 5 秒抑制窗口。
