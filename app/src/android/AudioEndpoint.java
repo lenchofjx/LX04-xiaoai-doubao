@@ -384,6 +384,8 @@ public final class AudioEndpoint {
         } finally {
             running.set(false); socket.close();
             SessionControl.clear();
+            // 中转链路异常退出同样补发 standby 复位，避免界面卡在 listening、按钮失灵。
+            UiBridge.resetStaleSession();
             if (capture.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) capture.stop();
             capture.release();
             try { playback.stop(); } finally { playback.release(); }

@@ -1,3 +1,9 @@
+## [1.5.9] — 2026-12-28
+
+- **会话异常退出 UI 复位**：`DoubaoDirectSession` / `AudioEndpoint` 的 `finally` 在 `SessionControl.clear()` 后补发 `UiBridge.resetStaleSession()`（`{"state":"standby","only_if_active":true}`）。`StateReceiver` 仅在界面仍停在 `connecting/listening/thinking/speaking/interrupting` 时转 standby 并清上一轮文本，不覆盖 `error`/`switching`/`need_key` 及正常已结束的 `standby`。
+- 修复配置 Key 期间或网络抖动导致会话建连后异常退出时，界面卡在「正在听你说」、而「打断 / 结束对话」因 `active=false` 被 `SessionControl.request()` 拦截失灵的问题；复位后「开始对话」与本地唤醒立即可用。
+- 三端验证：两台 LX04 音箱系统应用覆写重启；车机普通应用安装（不碰系统分区），真实会话异常关闭后界面自动回到「待机 · 本地唤醒 / 说声「你好豆包」，开始聊天」。
+
 ## [1.5.7~1.5.8] — 2026-12-27
 
 - **点图标启动必须进豆包模式（1.5.7）**：小爱模式 PASSIVE（`paused=false, passive=true`）下 `ConversationActivity.onResume()` 原先只判 `micPaused()`，导致点图标打开对话页却未切模式、`doubao_mode` 仍为 `xiaoai`（屏保置顶与小爱唤醒仲裁都失效）。新增 `micPassive()` 判定，PAUSE 或 PASSIVE 均自动写 `doubao` 切换请求。

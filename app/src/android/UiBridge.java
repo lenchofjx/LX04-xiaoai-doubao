@@ -47,6 +47,13 @@ public final class UiBridge {
                     .put("user", "").put("assistant", ""));
         } catch (Exception ignored) { }
     }
+    /** 会话异常退出后的 UI 兜底复位（直连 / 中转两条链路的 finally 调用）。
+     *  only_if_active 让 StateReceiver 仅在界面仍停在会话态时转 standby：
+     *  不覆盖 error / switching / need_key / 已正常结束的 standby，避免吞掉错误提示。 */
+    public static void resetStaleSession() {
+        try {update(new JSONObject().put("state", "standby").put("only_if_active", true));}
+        catch(Exception ignored) { }
+    }
     /** 模式真正切换完成的信号（PAUSE=已让出麦克风/小爱模式，RESUME=已拿回麦克风/豆包模式）。
      *  界面用它做收尾（回桌面）和「已切换到豆包」的浮动提示——比按钮点击更可信。
      *  public：VoiceService 在另一个包里，只能通过反射调用（getMethod 只认 public）。 */

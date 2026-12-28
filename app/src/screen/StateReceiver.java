@@ -32,6 +32,15 @@ public final class StateReceiver extends BroadcastReceiver {
                 }
                 return;
             }
+            // 会话异常退出兜底：仅当界面仍停在会话态（connecting/listening/thinking/
+            // speaking/interrupting）时才强制回 standby；error/switching/need_key 及
+            // 已正常结束的 standby 一律不覆盖，避免吞掉错误提示或重复清记录。
+            if(data.optBoolean("only_if_active",false)) {
+                boolean inSession="connecting".equals(state)||"listening".equals(state)
+                    ||"thinking".equals(state)||"speaking".equals(state)||"interrupting".equals(state);
+                if(!inSession)return;
+                data.remove("only_if_active");
+            }
             if(data.optBoolean("reset_history",false)) {
                 previousUser="";previousAssistant="";previousStatus="";user="";assistant="";session="";currentId="";
                 transcript="";archivedKey="";

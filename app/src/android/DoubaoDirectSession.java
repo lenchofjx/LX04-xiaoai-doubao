@@ -710,6 +710,10 @@ public final class DoubaoDirectSession {
             try { synchronized (ws) { ws.sendText("{\"type\":\"session.close\"}"); } } catch (Exception ignored) {}
             ws.close();
             SessionControl.clear();
+            // 异常退出（建连后断流 / 采集初始化失败 / 接收线程异常）时界面可能还停在
+            // listening，按钮走 SessionControl.request() 会被 active=false 拦截而失灵。
+            // 仅在会话态补发 standby 复位，让「开始对话」与本地唤醒立刻可用。
+            UiBridge.resetStaleSession();
             if (capture.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) capture.stop();
             capture.release();
             try { playback.stop(); } finally { playback.release(); }
