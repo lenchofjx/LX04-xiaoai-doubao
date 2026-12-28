@@ -1,7 +1,7 @@
 ## [1.6.0~1.6.2] — 2026-12-28
 
-- **车机触控 X 轴镜像适配**：Jancar 8227L 车机 GT9xx 驱动上报的 X 坐标左右镜像（点右上角「表情 ›」(932,28) 系统报 (97,26)）。系统级 `/data/system/input-manager-state.xml` 仿射校准虽被 `dumpsys input` 加载但厂商 ROM 未应用到派发坐标，故撤回；改为 App 内 `ConversationActivity.dispatchTouchEvent()` 按 `files/mirror_touch` 标记做水平翻转（`Matrix.setScale(-1,1,w/2,0)`，即 `x' = w - x`），只影响本 Activity（含表情层与设置抽屉）、不动系统分区与其他 App，删标记文件即回滚。
-- 车机验证：注入镜像坐标 `(94,28)→(930,28)` 打开表情窗口、`(524,27)→(500,27)` 点胶囊回聊天、`(119,576)→(905,576)` 命中开始对话；两台 LX04 无标记文件行为不变。
+- **车机触控镜像可选适配（默认关闭）**：`ConversationActivity.dispatchTouchEvent()` 增加 `files/mirror_touch` 标记，存在时按 `x' = w - x` 水平翻转触摸坐标；只影响本 Activity，不动系统分区与其他 App，删标记即关闭。
+- 排查记录：Jancar 8227L 车机 GT9xx 曾出现 X 轴左右镜像（点右上角报 99、/data/system/input-manager-state.xml 仿射校准在厂商 ROM 上未生效已撤回），但车机两次重启后驱动方向自行恢复正常（点右上角报 988~992、点左上角报 16~23）。**车机当前不需要也不应启用 `mirror_touch`**，标记已移除；该开关仅保留给确属镜像的设备备用，两台 LX04 亦无标记。
 
 ## [1.5.9] — 2026-12-28
 
