@@ -1,3 +1,8 @@
+## [1.6.0~1.6.2] — 2026-12-28
+
+- **车机触控 X 轴镜像适配**：Jancar 8227L 车机 GT9xx 驱动上报的 X 坐标左右镜像（点右上角「表情 ›」(932,28) 系统报 (97,26)）。系统级 `/data/system/input-manager-state.xml` 仿射校准虽被 `dumpsys input` 加载但厂商 ROM 未应用到派发坐标，故撤回；改为 App 内 `ConversationActivity.dispatchTouchEvent()` 按 `files/mirror_touch` 标记做水平翻转（`Matrix.setScale(-1,1,w/2,0)`，即 `x' = w - x`），只影响本 Activity（含表情层与设置抽屉）、不动系统分区与其他 App，删标记文件即回滚。
+- 车机验证：注入镜像坐标 `(94,28)→(930,28)` 打开表情窗口、`(524,27)→(500,27)` 点胶囊回聊天、`(119,576)→(905,576)` 命中开始对话；两台 LX04 无标记文件行为不变。
+
 ## [1.5.9] — 2026-12-28
 
 - **会话异常退出 UI 复位**：`DoubaoDirectSession` / `AudioEndpoint` 的 `finally` 在 `SessionControl.clear()` 后补发 `UiBridge.resetStaleSession()`（`{"state":"standby","only_if_active":true}`）。`StateReceiver` 仅在界面仍停在 `connecting/listening/thinking/speaking/interrupting` 时转 standby 并清上一轮文本，不覆盖 `error`/`switching`/`need_key` 及正常已结束的 `standby`。

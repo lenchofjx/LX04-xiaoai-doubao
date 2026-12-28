@@ -4,10 +4,12 @@ import android.app.Activity;
 import android.os.Bundle;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.Matrix;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -708,6 +710,26 @@ public final class ConversationActivity extends Activity {
             else if("angry".equals(e))emo=" · 生气";
         }
         setText(avatarStatus,label+emo+" · 点此回聊天");
+    }
+    /** 触控屏 X 轴镜像的设备（如 Jancar 8227L 车机 GT9xx）：存在 files/mirror_touch 时
+     *  在 App 内水平翻转触摸坐标。只作用于本 Activity（含表情层与设置抽屉），不动系统分区、
+     *  不影响其他 App；删除标记文件即回滚。 */
+    @Override public boolean dispatchTouchEvent(MotionEvent ev) {
+        try {
+            if(new java.io.File("/data/data/local.lx04.doubao.screen/files/mirror_touch").isFile()) {
+                int w=getResources().getDisplayMetrics().widthPixels;
+                if(w>0) {
+                    float before=ev.getX();
+                    Matrix flip=new Matrix();
+                    // 以屏幕水平中心为轴心：x' = w - x（若以 w 为轴心会变成 2w - x）
+                    flip.setScale(-1f,1f,w/2f,0f);
+                    ev.transform(flip);
+                    if(ev.getAction()==MotionEvent.ACTION_DOWN)
+                        System.out.println("TOUCH_FLIP w="+w+" in="+(int)before+" -> "+(int)ev.getX());
+                }
+            }
+        } catch(Throwable ignored) {}
+        return super.dispatchTouchEvent(ev);
     }
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
