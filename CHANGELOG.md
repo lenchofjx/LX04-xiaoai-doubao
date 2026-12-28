@@ -1,3 +1,9 @@
+## [双线分离] — 2026-12-28
+
+- **音箱主线回退至 1.5.9|141**：209/250 两台小爱音箱回退到车机适配前的 1.5.9（不含任何车机触控代码），仓库 `app/src/` 同步还原；后续音箱改动只走主线。
+- **车机独立版本 car-1.6.3|145**：`car/ConversationActivity.java` 单独保存车机触控校准（Y 轴 `y'=0.956y+7` 按 `files/touch_y_calib` 启用，X 镜像 `x'=w-x` 按 `files/mirror_touch` 可选启用，默认均关闭）；车机当前仅启用 `touch_y_calib`。车机版产物 `car-1.6.3.apk` 单独维护，不再与音箱同步。
+- 车机唤醒排障：`com.aispeech.lyra.daemon`（uid 10031）常占 `input source 1` 2ch 录音，与豆包 `VOICE_COMMUNICATION` 1ch 双路并存，非硬抢占；此前喊话无响应是豆包 KWS 采集循环未运行，重启 VoiceService 后 `KWS_READY` 恢复。
+
 ## [1.6.0~1.6.2] — 2026-12-28
 
 - **车机触控镜像可选适配（默认关闭）**：`ConversationActivity.dispatchTouchEvent()` 增加 `files/mirror_touch` 标记，存在时按 `x' = w - x` 水平翻转触摸坐标；只影响本 Activity，不动系统分区与其他 App，删标记即关闭。
